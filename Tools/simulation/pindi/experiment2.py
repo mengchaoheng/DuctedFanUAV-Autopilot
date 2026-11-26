@@ -124,7 +124,7 @@ class Experiment:
         return self.params[name]
 
     def takeoff(self, parameters):
-        self.until(lambda: self.system != 0, "local SITL heartbeat")
+        self.until(lambda: self.system != 0, "local SITL heartbeat", timeout=90)
         if self.param("SYS_AUTOSTART") != 22002 or self.armed():
             raise RuntimeError("Start with a disarmed DF4 Gazebo Classic SITL (SYS_AUTOSTART=22002)")
         self.command(self.mav.MAV_CMD_SET_MESSAGE_INTERVAL, self.mav.MAVLINK_MSG_ID_LOCAL_POSITION_NED, 50_000)

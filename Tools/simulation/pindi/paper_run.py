@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,22 @@ from experiment2 import Experiment, METHODS, experiment_parameters
 
 REPO = Path(__file__).resolve().parents[3]
 CLASSIC = REPO / "Tools/simulation/gazebo-classic/sitl_gazebo-classic"
+STAGED_PROTOCOLS = ("exp1", "exp1-5hz", "exp1-corrected")
+CORRECTED_STAGE_CHANGES = (
+    (38.30, "USER_PINDI_FB", 1),
+    (51.44, "IMU_DGYRO_CUTOFF", 20.0),
+    (60.59, "IMU_DGYRO_CUTOFF", 10.0),
+    (74.40, "IMU_DGYRO_CUTOFF", 8.0),
+    (84.34, "CA_TORQ_CUTOFF", 20.0),
+    (96.40, "CA_TORQ_CUTOFF", 8.0),
+    (109.16, "CA_TORQ_CUTOFF", 5.0),
+    (116.48, "CA_TORQ_CUTOFF", 1.0),
+    (128.63, "CA_TORQ_CUTOFF", 0.5),
+    (143.28, "CA_TORQ_CUTOFF", 0.3),
+    (156.76, "USER_PINDI_FB", 2),
+    (179.46, "CA_TORQ_CUTOFF", 8.0),
+    (183.15, "USER_PINDI_FB", 1),
+)
 
 # A zero interval records at the publication rate.
 TOPICS = """vehicle_rates_setpoint 0 0
@@ -37,7 +54,7 @@ parameter_update 0 0
 """
 
 
-def write_model(directory, instance):
+def write_model(directory, instance, protocol, native_imu):
     generated = CLASSIC / "models/ductedfan4/ductedfan4.sdf"
     if not generated.exists():
         raise FileNotFoundError("Build gazebo-classic_ductedfan4 once with DONT_RUN=1 to generate its SDF")
@@ -62,10 +79,17 @@ def write_model(directory, instance):
         elif plugin.find("motorConstant") is not None:
             set_value(plugin, "motorConstant", "8.96e-6")
             set_value(plugin, "maxRotVelocity", 2450)
-        elif plugin.find("gyroscopeNoiseDensity") is not None:
-            set_value(plugin, "gyroscopeNoiseDensity", 0.004)
-            set_value(plugin, "gyroscopeRandomWalk", "3.8785e-04")
-            set_value(plugin, "gyroscopeBiasCorrelationTime", 1000)
+        elif plugin.get("name") == "gazebo_imu_plugin" and not native_imu:
+            for key, value in {
+                "gyroscopeNoiseDensity": 0.004, "gyroscopeRandomWalk": 3.8785e-4,
+                "gyroscopeBiasCorrelationTime": 1000, "gyroscopeTurnOnBiasSigma": 0.0087,
+                "accelerometerNoiseDensity": 0.00186, "accelerometerRandomWalk": 0.006,
+                "accelerometerBiasCorrelationTime": 300, "accelerometerTurnOnBiasSigma": 0.196,
+            }.items():
+                set_value(plugin, key, value)
+        elif plugin.get("name") == "torque_disturbance" and "=" in protocol:
+            set_value(plugin, "start_time", 150)
+            set_value(plugin, "pindi_running_time", 100)
 
     bridge = model.find("model/plugin[@name='mavlink_interface']")
     set_value(bridge, "mavlink_tcp_port", 4560 + instance)
@@ -98,16 +122,26 @@ def paper_parameters(method, exp1=False, tau=0.03, kc=3):
     return params
 
 
-def fly_protocol(flight, protocol, method, count):
+def fly_protocol(flight, protocol, method, count, gazebo_log):
     match = protocol.split("=")
     is_sweep = len(match) == 2
+    is_staged = protocol in STAGED_PROTOCOLS
     tau = float(match[1]) if match[0] == "tau" else 0.03
     kc = float(match[1]) if match[0] == "kc" else 3
-    params = paper_parameters(method, exp1=protocol == "exp1", tau=tau, kc=kc)
+    params = paper_parameters(method, exp1=is_staged)
     if protocol == "exp2":
         params["USER_TEST_NUM"] = count
-    flight.takeoff(params)
+    # Configure the four-stage flight in rcS, before simulation time advances.
+    # Its external disturbance must start after takeoff and initial settling.
+    flight.takeoff({} if is_staged else params)
     try:
+        origin = 0
+        if protocol != "exp2":
+            match_time = re.search(r"PINDI preset enabled.*\(world time ([\d.]+) s\)", gazebo_log.read_text())
+            if not match_time:
+                raise RuntimeError("missing external disturbance activation and model-load time")
+            origin = float(match_time[1])
+
         if protocol == "exp2":
             flight.param("USER_ADD_DIST", 1)
             flight.wait(8)
@@ -118,29 +152,40 @@ def fly_protocol(flight, protocol, method, count):
             if not flight.armed():
                 raise RuntimeError("SITL disarmed before finishing the repeated waves")
         elif is_sweep:
-            flight.hold_until(134, timeout=180)
+            flight.hold_until(origin + 135, timeout=180)
+            for name, value in paper_parameters(method, tau=tau, kc=kc).items():
+                if value != params[name]:
+                    flight.param(name, value)
+            flight.hold_until(origin + 254, timeout=180)
         else:
-            for at, param, value in (
+            if flight.position.time_boot_ms >= (origin + 30) * 1000:
+                raise RuntimeError("DF4 did not settle before the external disturbance started")
+            changes = (
                 (35.77, "USER_PINDI_FB", 1),
                 (42.69, "IMU_DGYRO_CUTOFF", 20.0),
                 (51.85, "IMU_DGYRO_CUTOFF", 10.0),
                 (58.87, "IMU_DGYRO_CUTOFF", 8.0),
                 (65.06, "CA_TORQ_CUTOFF", 20.0),
                 (74.11, "CA_TORQ_CUTOFF", 8.0),
-                (82.60, "CA_TORQ_CUTOFF", 1.0),
+                (82.60, "CA_TORQ_CUTOFF", 5.0 if protocol == "exp1-5hz" else 1.0),
                 (91.06, "USER_PINDI_FB", 2),
-            ):
-                flight.hold_until(at)
+            )
+            end_time = 105
+            if protocol == "exp1-corrected":
+                changes = CORRECTED_STAGE_CHANGES
+                end_time = 200
+            for at, param, value in changes:
+                flight.hold_until(origin + at)
                 flight.param(param, value)
-            flight.hold_until(105)
+            flight.hold_until(origin + end_time)
     finally:
         if flight.armed():
             flight.land()
 
 
-def run_case(directory, build, instance, protocol, method, count, speed, seed):
+def run_case(directory, build, instance, protocol, method, count, speed, seed, native_imu):
     directory.mkdir()
-    model = write_model(directory, instance)
+    model = write_model(directory, instance, protocol, native_imu)
     rootfs = directory / "rootfs"
     logging = rootfs / "etc/logging"
     # PX4 maps its readonly init scripts under rootfs/etc. The separate logger
@@ -157,6 +202,9 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed):
         "GAZEBO_PLUGIN_PATH": str(build / "build_gazebo-classic"),
         "PX4_PARAM_SDLOG_PROFILE": "0",
     })
+    if protocol in STAGED_PROTOCOLS:
+        env.update({f"PX4_PARAM_{name}": str(value)
+                    for name, value in paper_parameters(method, exp1=True).items()})
     shutil.copytree(build / "etc", rootfs / "etc", symlinks=True)
     logging.mkdir(parents=True, exist_ok=True)
     (logging / "logger_topics.txt").write_text(TOPICS)
@@ -167,9 +215,10 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed):
         gz = "/usr/local/bin/gz" if bin_dir == Path(".") else gz
         gzserver = "/usr/local/bin/gzserver" if bin_dir == Path(".") else gzserver
     with (directory / "gazebo.log").open("w") as gzlog, (directory / "px4.log").open("w") as pxlog:
-        server = subprocess.Popen([gzserver, "--verbose", "--seed", str(seed),
+        server = subprocess.Popen([gzserver, "--verbose", "--pause", "--seed", str(seed),
                                    str(CLASSIC / "worlds/empty.world")], env=env, stdout=gzlog, stderr=gzlog)
         px4 = None
+        flight = None
         try:
             for _ in range(30):
                 if server.poll() is not None:
@@ -188,13 +237,35 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed):
                            stdout=gzlog, stderr=gzlog)
             px4 = subprocess.Popen([str(build / "bin/px4"), "-d", "-i", str(instance), str(rootfs / "etc")],
                                    cwd=rootfs, env=env, stdout=pxlog, stderr=pxlog)
+            for _ in range(600):
+                if px4.poll() is not None:
+                    raise RuntimeError(f"PX4 exited during startup ({px4.returncode})")
+                startup = (directory / "px4.log").read_text()
+                if "Waiting for simulator to accept connection" in startup or "Simulator connected on TCP port" in startup:
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("PX4 did not reach the simulator connection")
+            subprocess.run([gz, "world", "-p", "0"], env=env, check=True, timeout=15,
+                           stdout=gzlog, stderr=gzlog)
+            for _ in range(450):
+                if px4.poll() is not None:
+                    raise RuntimeError(f"PX4 exited before logger startup ({px4.returncode})")
+                if "topics from logger_topics.txt" in (directory / "px4.log").read_text():
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("PX4 logger did not start with the paper profile")
             print(f"{directory.name}: starting {protocol}", flush=True)
-            fly_protocol(Experiment(14540 + instance), protocol, method, count)
+            flight = Experiment(14540 + instance)
+            fly_protocol(flight, protocol, method, count, directory / "gazebo.log")
             logs = list(rootfs.glob("log/*/*.ulg"))
             if len(logs) != 1:
                 raise RuntimeError(f"{directory.name}: expected one ULog, found {len(logs)}")
             print(f"{directory.name}: {logs[0]}", flush=True)
         finally:
+            if flight is not None:
+                flight.link.close()
             for process in (px4, server):
                 if process is not None and process.poll() is None:
                     process.terminate()
@@ -210,12 +281,14 @@ def main():
     parser.add_argument("output", type=Path, help="New directory for independent runs and their ULogs")
     parser.add_argument("--build", type=Path, default=REPO / "build/px4_sitl_default")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
-    parser.add_argument("--protocol", nargs="+", default=["exp2"], help="exp2, exp1, tau=SECONDS or kc=VALUE")
+    parser.add_argument("--protocol", nargs="+", default=["exp2"],
+                        help="exp2, exp1, exp1-5hz, exp1-corrected, tau=SECONDS or kc=VALUE")
     parser.add_argument("--count", type=int, default=100, choices=range(1, 101), metavar="1..100")
     parser.add_argument("--speed", type=int, default=6)
     parser.add_argument("--jobs", type=int, default=4, choices=range(1, 9))
     parser.add_argument("--first-instance", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--native-imu", action="store_true", help="Use current DF4 IMU noise for a sensitivity check")
     args = parser.parse_args()
     cases = [(protocol, method) for protocol in args.protocol
              for method in (args.methods if protocol == "exp2" else ("PCA",))]
@@ -223,14 +296,23 @@ def main():
         parser.error("use PX4 instance numbers from 0 through 9")
     output = args.output.resolve()
     output.mkdir(parents=True)
+    failures = []
     for offset in range(0, len(cases), args.jobs):
         with ThreadPoolExecutor() as pool:
-            jobs = [pool.submit(run_case, output / (method if protocol == "exp2" else protocol),
-                                args.build.resolve(), args.first_instance + index, protocol, method,
-                                args.count, args.speed, args.seed)
-                    for index, (protocol, method) in enumerate(cases[offset:offset + args.jobs])]
-            for job in jobs:
-                job.result()
+            jobs = {}
+            for index, (protocol, method) in enumerate(cases[offset:offset + args.jobs]):
+                name = method if protocol == "exp2" else protocol
+                jobs[name] = pool.submit(run_case, output / name, args.build.resolve(),
+                                         args.first_instance + index, protocol, method, args.count,
+                                         args.speed, args.seed, args.native_imu)
+            for name, job in jobs.items():
+                try:
+                    job.result()
+                except Exception as exc:
+                    print(f"{name}: {exc}", file=sys.stderr, flush=True)
+                    failures.append(name)
+    if failures:
+        raise SystemExit("Failed cases: " + ", ".join(failures))
 
 
 if __name__ == "__main__":
