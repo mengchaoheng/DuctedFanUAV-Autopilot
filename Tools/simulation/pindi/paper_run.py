@@ -305,7 +305,11 @@ def main():
     parser.add_argument("--jobs", type=int, default=4, choices=range(1, 9))
     parser.add_argument("--first-instance", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--original-imu", action="store_true", help="Use historical IMU noise for a sensitivity check")
+    imu = parser.add_mutually_exclusive_group()
+    imu.add_argument("--original-imu", dest="original_imu", action="store_true", default=True,
+                     help="Use the paper's archived IMU noise (default)")
+    imu.add_argument("--native-imu", dest="original_imu", action="store_false",
+                     help="Use the current Classic model's default IMU noise for comparison")
     parser.add_argument("--current-wls-weights", action="store_true", help="Use current normalized PX4 WLS weights for comparison")
     parser.add_argument("--h1-scale", type=float,
                         help="Use the first-order H1 and scale the paper's cutoffs by this factor (e.g. 0.7)")
