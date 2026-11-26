@@ -103,10 +103,10 @@ def write_model(directory, instance, protocol, original_imu):
     return path
 
 
-def paper_parameters(method, exp1=False, tau=0.03, kc=3):
+def paper_parameters(method, exp1=False, tau=0.03, kc=3, h1_scale=1.0):
     params = experiment_parameters(method)
     params.update({
-        "USER_PINDI_TAU": tau, "USER_PINDI_FB": 0 if exp1 else 1, "USER_PINDI_H1": 1,
+        "USER_PINDI_TAU": tau, "USER_PINDI_FB": 0 if exp1 else 1,
         "IMU_GYRO_CUTOFF": 0.0, "MC_INDI_T_DLY": 0.0,
         "MC_ROLL_P": 6.0, "MC_PITCH_P": 6.0, "MC_YAW_P": 5.0,
         "MC_INDI_R_P": 12.0, "MC_INDI_P_P": 12.0, "MC_INDI_Y_P": 12.0,
@@ -119,16 +119,17 @@ def paper_parameters(method, exp1=False, tau=0.03, kc=3):
         params[f"CA_SV_CS{vane}_TRQ_Y"] = scales[1]
     if exp1:
         params.update({"IMU_DGYRO_CUTOFF": 30.0, "CA_TORQ_CUTOFF": 0.0})
+    params["IMU_DGYRO_CUTOFF"] *= h1_scale
     return params
 
 
-def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weights):
+def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weights, h1_scale):
     match = protocol.split("=")
     is_sweep = len(match) == 2
     is_staged = protocol in STAGED_PROTOCOLS
     tau = float(match[1]) if match[0] == "tau" else 0.03
     kc = float(match[1]) if match[0] == "kc" else 3
-    params = paper_parameters(method, exp1=is_staged)
+    params = paper_parameters(method, exp1=is_staged, h1_scale=h1_scale)
     if method == "WLS" and not current_wls_weights:
         vane_range = math.radians(20)
         roll_pitch_wrench = math.sqrt(2) * 3 * 0.167 * vane_range
@@ -147,6 +148,8 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
     try:
         origin = 0
         if protocol != "exp2":
+            flight.mode(4, 3)  # PX4 Auto Hold, as in the archived Experiment 1 ULogs.
+            flight.target = None
             match_time = re.search(r"PINDI preset enabled.*\(world time ([\d.]+) s\)", gazebo_log.read_text())
             if not match_time:
                 raise RuntimeError("missing external disturbance activation and model-load time")
@@ -163,7 +166,7 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
                 raise RuntimeError("SITL disarmed before finishing the repeated waves")
         elif is_sweep:
             flight.hold_until(origin + 135, timeout=180)
-            for name, value in paper_parameters(method, tau=tau, kc=kc).items():
+            for name, value in paper_parameters(method, tau=tau, kc=kc, h1_scale=h1_scale).items():
                 if value != params[name]:
                     flight.param(name, value)
             flight.hold_until(origin + 254, timeout=180)
@@ -186,6 +189,8 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
                 end_time = 200
             for at, param, value in changes:
                 flight.hold_until(origin + at)
+                if param == "IMU_DGYRO_CUTOFF":
+                    value *= h1_scale
                 flight.param(param, value)
             flight.hold_until(origin + end_time)
     finally:
@@ -193,7 +198,7 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
             flight.land()
 
 
-def run_case(directory, build, instance, protocol, method, count, speed, seed, original_imu, current_wls_weights):
+def run_case(directory, build, instance, protocol, method, count, speed, seed, original_imu, current_wls_weights, h1_scale):
     directory.mkdir()
     model = write_model(directory, instance, protocol, original_imu)
     rootfs = directory / "rootfs"
@@ -214,7 +219,7 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed, o
     })
     if protocol in STAGED_PROTOCOLS:
         env.update({f"PX4_PARAM_{name}": str(value)
-                    for name, value in paper_parameters(method, exp1=True).items()})
+                    for name, value in paper_parameters(method, exp1=True, h1_scale=h1_scale).items()})
     shutil.copytree(build / "etc", rootfs / "etc", symlinks=True)
     logging.mkdir(parents=True, exist_ok=True)
     (logging / "logger_topics.txt").write_text(TOPICS)
@@ -268,7 +273,7 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed, o
                 raise RuntimeError("PX4 logger did not start with the paper profile")
             print(f"{directory.name}: starting {protocol}", flush=True)
             flight = Experiment(14540 + instance)
-            fly_protocol(flight, protocol, method, count, directory / "gazebo.log", current_wls_weights)
+            fly_protocol(flight, protocol, method, count, directory / "gazebo.log", current_wls_weights, h1_scale)
             logs = list(rootfs.glob("log/*/*.ulg"))
             if len(logs) != 1:
                 raise RuntimeError(f"{directory.name}: expected one ULog, found {len(logs)}")
@@ -300,7 +305,10 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--original-imu", action="store_true", help="Use historical IMU noise for a sensitivity check")
     parser.add_argument("--current-wls-weights", action="store_true", help="Use current normalized PX4 WLS weights for comparison")
+    parser.add_argument("--h1-scale", type=float, default=0.7, help="Scale the paper's H1 cutoffs for the current first-order filter")
     args = parser.parse_args()
+    if not math.isfinite(args.h1_scale) or args.h1_scale <= 0:
+        parser.error("--h1-scale must be positive and finite")
     cases = [(protocol, method) for protocol in args.protocol
              for method in (args.methods if protocol == "exp2" else ("PCA",))]
     if not 0 <= args.first_instance < args.first_instance + min(args.jobs, len(cases)) <= 10:
@@ -315,7 +323,7 @@ def main():
                 name = method if protocol == "exp2" else protocol
                 jobs[name] = pool.submit(run_case, output / name, args.build.resolve(),
                                          args.first_instance + index, protocol, method, args.count,
-                                         args.speed, args.seed, args.original_imu, args.current_wls_weights)
+                                         args.speed, args.seed, args.original_imu, args.current_wls_weights, args.h1_scale)
             for name, job in jobs.items():
                 try:
                     job.result()

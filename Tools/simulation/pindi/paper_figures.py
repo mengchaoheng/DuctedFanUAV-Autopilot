@@ -403,15 +403,16 @@ def plot_corrected_traces(flights, current_disturbance_start, output):
     xy, xy_axes = plt.subplots(1, 2, sharex=True, sharey=True, figsize=(9, 5), layout="constrained")
     yaw, yaw_axes = plt.subplots(3, 1, sharex=True, sharey=True, figsize=(9, 6), layout="constrained")
     for ax, (label, flight) in zip(yaw_axes, flights):
-        start = next(t for t, key, value in flight.log.changed_parameters if key == "IMU_DGYRO_CUTOFF" and value == 8)
+        changes = [(t, value) for t, key, value in flight.log.changed_parameters if key == "IMU_DGYRO_CUTOFF" and t < 80e6]
+        start, cutoff = changes[-1]
         grid = np.arange(0, 6, 0.004) * 1e6 + start
         for measured, style, name in ((flight.rate, "-", "Measured"), (flight.rate_sp, "--", "Setpoint")):
             ax.plot((grid - start) / 1e6, np.rad2deg(interpolate(*measured, grid)[:, 2]), style, lw=.85, label=name)
-        ax.set_title(label, loc="left", fontsize=10)
+        ax.set_title(f"{label}  ·  H₁ {cutoff:g} Hz", loc="left", fontsize=10)
         ax.grid(alpha=.24)
     yaw_axes[0].legend(loc="upper right", ncol=2, fontsize=8)
     yaw.supylabel("Yaw rate (deg/s)")
-    yaw.supxlabel("Time after setting angular-acceleration feedback cutoff to 8 Hz (s)")
+    yaw.supxlabel("Time after the last H₁ reduction with H₂ bypassed (s)")
     save(yaw, output / "Experiment_1_yaw_bypass.png")
 
     for column, (label, flight) in enumerate(flights[1:]):
