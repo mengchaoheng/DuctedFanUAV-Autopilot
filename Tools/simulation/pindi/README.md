@@ -64,4 +64,6 @@ PX4_PINDI_EXTERNAL_DIST=1 HEADLESS=1 make px4_sitl gz_ductedfan4
 
 以上两条命令分别用于 Classic 和 gz。现有模型的舵效随动压变化，论文模型使用恒定舵效。外扰预设重现输入扰动，严格对照论文曲线时还需对齐舵效与执行器模型。
 
+本机验证中，完整 DF4 Classic SITL 加载了 30 s 开始、持续 150 s 的预设。独立 gz 插件测试记录了仿真第 30 秒开始施加扰动力矩。
+
 [PINDI 原始试验步骤](https://github.com/mengchaoheng/PINDI/blob/main/settings.md)
