@@ -177,6 +177,7 @@ def experiment_parameters(method):
         "COM_RC_IN_MODE": 4, "USER_ADD_REF": 0, "USER_TEST_NUM": 1,
         "USER_ADD_DIST": 0, "USER_DIST_MAG": math.radians(8),
         "MPC_EN": 0, "MPC_INDI_ACC_EN": 0, "MC_INDI_RATE_EN": 1, "MC_YAW_WEIGHT": 1.0,
+        "USER_PINDI_H1": 1,
         "IMU_DGYRO_CUTOFF": 10.0, "CA_TORQ_CUTOFF": 10.0, "CA_METHOD": METHODS[method],
     }
 
