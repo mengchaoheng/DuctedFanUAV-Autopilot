@@ -788,6 +788,7 @@ ControlAllocator::update_effectiveness_matrix_if_needed(EffectivenessUpdateReaso
 
 		actuator_servos_trim_s trims{};
 		static_assert(actuator_servos_trim_s::NUM_CONTROLS == actuator_servos_s::NUM_CONTROLS, "size mismatch");
+		const float vane_bias = pindiVaneBias();
 
 		for (int actuator_type = 0; actuator_type < (int)ActuatorType::COUNT; ++actuator_type) {
 			_num_actuators[actuator_type] = config.num_actuators[actuator_type];
@@ -833,6 +834,11 @@ ControlAllocator::update_effectiveness_matrix_if_needed(EffectivenessUpdateReaso
 				}
 
 				maximum[selected_matrix](actuator_idx_matrix[selected_matrix]) = 1.f;
+
+			if (actuator_type == (int)ActuatorType::SERVOS && vane_bias > 0.f) {
+				minimum[selected_matrix](actuator_idx_matrix[selected_matrix]) += vane_bias;
+				maximum[selected_matrix](actuator_idx_matrix[selected_matrix]) -= vane_bias;
+			}
 
 				++actuator_idx_matrix[selected_matrix];
 				++actuator_idx;
@@ -1049,6 +1055,17 @@ ControlAllocator::get_ice_shedding_output(hrt_abstime now)
 	}
 }
 
+float
+ControlAllocator::pindiVaneBias() const
+{
+#if defined(__PX4_POSIX)
+	if (_param_sys_autostart.get() == 22002 && _param_ca_airframe.get() == 16 && _param_user_add_dist.get()) {
+		return math::constrain(_param_user_dist_mag.get() / math::radians(20.f), 0.f, 0.5f);
+	}
+#endif
+	return 0.f;
+}
+
 void
 ControlAllocator::publish_actuator_controls()
 {
@@ -1089,10 +1106,19 @@ ControlAllocator::publish_actuator_controls()
 	// servos
 	if (_num_actuators[1] > 0) {
 		int servos_idx;
+		const float vane_bias = _armed && _num_actuators[1] == 4 ? pindiVaneBias() : 0.f;
+		// Legacy signs in normalized actuator order. The simulator's middle two
+		// joints have reversed input scaling. Keep B*u based on the clean command.
+		static constexpr float bias_sign[4] {-1.f, 1.f, 1.f, -1.f};
 
 		for (servos_idx = 0; servos_idx < _num_actuators[1] && servos_idx < actuator_servos_s::NUM_CONTROLS; servos_idx++) {
 			int selected_matrix = _control_allocation_selection_indexes[actuator_idx];
 			float actuator_sp = _control_allocation[selected_matrix]->getActuatorSetpoint()(actuator_idx_matrix[selected_matrix]);
+
+			if (vane_bias > 0.f && PX4_ISFINITE(actuator_sp)) {
+				actuator_sp = math::constrain(actuator_sp + bias_sign[servos_idx] * vane_bias, -1.f, 1.f);
+			}
+
 			actuator_servos.control[servos_idx] = PX4_ISFINITE(actuator_sp) ? actuator_sp : NAN;
 			++actuator_idx_matrix[selected_matrix];
 			++actuator_idx;

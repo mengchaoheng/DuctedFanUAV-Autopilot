@@ -6,6 +6,23 @@ __max_num_tilts: &max_num_tilts 4
 module_name: Control Allocation
 
 parameters:
+    - group: PINDI SITL
+      definitions:
+        USER_ADD_DIST:
+            description:
+                short: Enable the DF4 Gazebo Classic PINDI vane disturbance
+                long: Reserves allocation authority and injects a fixed bias downstream of INDI feedback.
+            type: boolean
+            default: 0
+        USER_DIST_MAG:
+            description:
+                short: Magnitude of the DF4 PINDI vane bias
+            type: float
+            unit: rad
+            min: 0
+            max: 0.1745329
+            decimal: 5
+            default: 0.13962634
     - group: Geometry
       definitions:
         CA_AIRFRAME:

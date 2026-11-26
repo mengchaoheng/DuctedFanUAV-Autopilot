@@ -110,6 +110,10 @@ public:
 
 private:
 	void Run() override;
+	float updatePindiYawReference(const vehicle_local_position_s &position);
+	hrt_abstime _pindi_yaw_start{0};
+	float _pindi_yaw_baseline{0.f};
+	bool _pindi_yaw_requested{false};
 #ifdef MC_POS_OM_MPC
 	OmMpc *_om_mpc{nullptr};
 	const param_t _om_enable_handle{param_find("MPC_EN")};
@@ -189,6 +193,8 @@ private:
 	};
 
 	DEFINE_PARAMETERS(
+		(ParamInt<px4::params::SYS_AUTOSTART>)     _param_sys_autostart,
+		(ParamBool<px4::params::USER_ADD_REF>)     _param_user_add_ref,
 		// Position Control
 		(ParamFloat<px4::params::MPC_XY_P>)         _param_mpc_xy_p,
 		(ParamFloat<px4::params::MPC_Z_P>)          _param_mpc_z_p,

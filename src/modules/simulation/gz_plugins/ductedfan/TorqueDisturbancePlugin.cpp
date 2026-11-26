@@ -18,6 +18,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 
 using namespace px4;
 
@@ -132,6 +133,13 @@ void TorqueDisturbancePlugin::Configure(const gz::sim::Entity &entity,
 	ReadIfPresent(sdf, "force_bias_z", _force_bias_z);
 	ReadIfPresent(sdf, "start_time", _start_time_sec);
 	ReadIfPresent(sdf, "running_time", _running_time_sec);
+
+	if (const char *pindi_external_dist = std::getenv("PX4_PINDI_EXTERNAL_DIST");
+	    pindi_external_dist && std::string(pindi_external_dist) == "1" && sdf->HasElement("pindi_running_time")) {
+		ReadIfPresent(sdf, "pindi_running_time", _running_time_sec);
+		gzmsg << "[TorqueDisturbancePlugin] PINDI preset enabled for " << _running_time_sec << " s\n";
+	}
+
 	ReadIfPresent(sdf, "repeat_count", _repeat_count);
 	ReadIfPresent(sdf, "repeat_interval", _repeat_interval_sec);
 	ReadIfPresent(sdf, "seed", _seed);

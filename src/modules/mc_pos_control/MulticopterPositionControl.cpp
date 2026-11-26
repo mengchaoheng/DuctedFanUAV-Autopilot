@@ -457,6 +457,54 @@ PositionControlStates MulticopterPositionControl::set_vehicle_states(const vehic
 	return states;
 }
 
+float MulticopterPositionControl::updatePindiYawReference(const vehicle_local_position_s &position)
+{
+#if defined(__PX4_POSIX)
+	const bool requested = _param_sys_autostart.get() == 22002 && _param_user_add_ref.get();
+	const bool rising_edge = requested && !_pindi_yaw_requested;
+	_pindi_yaw_requested = requested;
+	const uint8_t mode = _vehicle_status.nav_state;
+	const bool position_hold = mode == vehicle_status_s::NAVIGATION_STATE_AUTO_LOITER
+				   || mode == vehicle_status_s::NAVIGATION_STATE_POSCTL
+				   || mode == vehicle_status_s::NAVIGATION_STATE_OFFBOARD;
+
+	if (!requested || !position_hold || !_vehicle_control_mode.flag_armed
+	    || !_vehicle_control_mode.flag_multicopter_position_control_enabled
+	    || _vehicle_land_detected.landed || !PX4_ISFINITE(position.heading)) {
+		_pindi_yaw_start = 0;
+		return NAN;
+	}
+
+	if (rising_edge) {
+		_pindi_yaw_start = position.timestamp_sample;
+		_pindi_yaw_baseline = position.heading;
+		PX4_INFO("PINDI yaw square started");
+
+	} else if (_pindi_yaw_start != 0 && position.heading_reset_counter != _heading_reset_counter) {
+		_pindi_yaw_baseline = wrap_pi(_pindi_yaw_baseline + position.delta_heading);
+	}
+
+	if (_pindi_yaw_start != 0) {
+		const hrt_abstime elapsed = position.timestamp_sample - _pindi_yaw_start;
+
+		if (elapsed < 2_s || (elapsed >= 6_s && elapsed < 8_s)) {
+			return _pindi_yaw_baseline;
+		}
+
+		if (elapsed < 6_s) {
+			const float offset = elapsed < 4_s ? M_PI_F / 4.f : -M_PI_F / 4.f;
+			return wrap_pi(_pindi_yaw_baseline + offset);
+		}
+
+		_pindi_yaw_start = 0;
+		PX4_INFO("PINDI yaw square done");
+	}
+#else
+	(void)position;
+#endif
+	return NAN;
+}
+
 void MulticopterPositionControl::Run()
 {
 	if (should_exit()) {
@@ -600,6 +648,7 @@ void MulticopterPositionControl::Run()
 
 		_trajectory_setpoint_sub.update(&_setpoint);
 
+		const float pindi_yaw = updatePindiYawReference(vehicle_local_position);
 		adjustSetpointForEKFResets(vehicle_local_position, _setpoint);
 
 		if (_vehicle_control_mode.flag_multicopter_position_control_enabled) {
@@ -711,7 +760,14 @@ void MulticopterPositionControl::Run()
 				math::min(speed_up, _param_mpc_z_vel_max_up.get()), // takeoff ramp starts with negative velocity limit
 				math::max(speed_down, 0.f));
 
-			_control.setInputSetpoint(_setpoint);
+			trajectory_setpoint_s control_setpoint = _setpoint;
+
+			if (PX4_ISFINITE(pindi_yaw)) {
+				control_setpoint.yaw = pindi_yaw;
+				control_setpoint.yawspeed = 0.f;
+			}
+
+			_control.setInputSetpoint(control_setpoint);
 
 			// update states
 			if (!PX4_ISFINITE(_setpoint.position[2])
