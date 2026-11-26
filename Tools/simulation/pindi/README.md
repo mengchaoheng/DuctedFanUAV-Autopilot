@@ -6,9 +6,13 @@
 
 在新启动的 DF4 Gazebo Classic 实例上运行。需要 Python 环境提供 `pymavlink`、`pyulog` 和 `numpy`。仿真时设定 `SDLOG_PROFILE=17`，记录姿态、航向参考、分配器状态和 rate INDI 状态。
 
+对照验证使用独立的空 SITL 工作目录，避免上一次飞行保存的参数覆盖 DF4 默认值。
+
 ```sh
 PX4_PINDI_EXTERNAL_DIST=0 PX4_PARAM_SDLOG_PROFILE=17 HEADLESS=1 make px4_sitl gazebo-classic_ductedfan4
 ```
+
+本机同时安装了 Classic 和 gz，验证 Classic 时在现有构建目录中用 `cmake -S . -B build/px4_sitl_default -DCMAKE_DISABLE_FIND_PACKAGE_gz-transport=ON` 避开两套 Protobuf 的混用。要用下面的 gz 启动命令，需要使用启用了 gz transport 的构建。
 
 在另一个终端，从同一仓库根目录启动试验。脚本使用本地 MAVLink UDP 14540，按 INV、WLS、DIR、PCA 顺序完成一架次并正常降落。
 
@@ -35,6 +39,19 @@ python3 Tools/simulation/pindi/experiment2.py --ulog path/to/flight.ulg > compar
 ```
 
 比较窗口覆盖两个 ±45° 平台和各自的跟踪瞬态，共 4 s。分析脚本检查了两段实际航向设定值和舵面分配矩阵生效的算法。CSV 给出包络到 ±180° 的航向 RMS 误差、最大水平位置偏差、归一化力矩分配残差 RMS、至少一片舵达到分配约束的样本比例、求解 fallback 比例与 rate INDI 生效比例。论文箱线图每组有 100 次仿真，单架次结果仅对应一次四组比较。
+
+### 本次验证
+
+PX4 `74d52cc2ed`，Gazebo Classic `9c964628`。四组均完成，着陆后正常上锁。四组窗口内 rate INDI 均为 100%，分配 fallback 均为 0%。
+
+| 分配算法 | 航向 RMS（°） | 最大水平偏差（m） | 分配残差 RMS（归一化） | 达到舵量约束 |
+|---|---:|---:|---:|---:|
+| INV | 26.52 | 0.123 | 0.1322 | 21.0% |
+| WLS | 27.28 | 0.082 | 0.0981 | 15.0% |
+| DIR（DP_LPCA） | 26.35 | 0.094 | 0.1486 | 26.0% |
+| PCA | 28.20 | 0.056 | 0.1046 | 14.5% |
+
+本机原始 ULog、CSV 和对比图保存在 `build/pindi-sitl/run.2SUevd`。
 
 ## Experiment 1 的外部力矩配置
 
