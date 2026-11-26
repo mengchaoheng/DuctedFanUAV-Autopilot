@@ -183,6 +183,13 @@ void VehicleAngularVelocity::ResetFilters(const hrt_abstime &time_now_us)
 			_notch_filter1_velocity[axis].reset();
 
 			// angular acceleration low pass
+#if defined(__PX4_POSIX)
+			if (_pindi_h1_enabled) {
+				_pindi_lp_filter_acceleration[axis].set_cutoff_frequency(_filter_sample_rate_hz, _param_imu_dgyro_cutoff.get());
+				_pindi_lp_filter_acceleration[axis].reset(angular_acceleration_uncalibrated(axis));
+				continue;
+			}
+#endif
 			if ((_param_imu_dgyro_cutoff.get() > 0.f)
 			    && (_lp_filter_acceleration[axis].setCutoffFreq(_filter_sample_rate_hz, _param_imu_dgyro_cutoff.get()))) {
 				_lp_filter_acceleration[axis].reset(angular_acceleration_uncalibrated(axis));
@@ -434,11 +441,18 @@ void VehicleAngularVelocity::ParametersUpdate(bool force)
 		}
 
 		// gyro derivative low pass cutoff changed
-		for (auto &lp : _lp_filter_acceleration) {
-			if (fabsf(lp.getCutoffFreq() - _param_imu_dgyro_cutoff.get()) > 0.01f) {
-				_reset_filters = true;
-				break;
-			}
+		float acceleration_cutoff = _lp_filter_acceleration[0].getCutoffFreq();
+#if defined(__PX4_POSIX)
+		const bool pindi_h1 = _param_sys_autostart.get() == 22002 && _param_user_pindi_h1.get();
+		_reset_filters |= pindi_h1 != _pindi_h1_enabled;
+		_pindi_h1_enabled = pindi_h1;
+
+		if (_pindi_h1_enabled) {
+			acceleration_cutoff = _pindi_lp_filter_acceleration[0].get_cutoff_freq();
+		}
+#endif
+		if (fabsf(acceleration_cutoff - _param_imu_dgyro_cutoff.get()) > 0.01f) {
+			_reset_filters = true;
 		}
 
 #if !defined(CONSTRAINED_FLASH)
@@ -781,8 +795,14 @@ float VehicleAngularVelocity::FilterAngularAcceleration(int axis, float inverse_
 
 	for (int n = 0; n < N; n++) {
 		const float angular_acceleration = (data[n] - _angular_velocity_raw_prev(axis)) * inverse_dt_s;
-		angular_acceleration_filtered = _lp_filter_acceleration[axis].update(angular_acceleration);
 		_angular_velocity_raw_prev(axis) = data[n];
+#if defined(__PX4_POSIX)
+		if (_pindi_h1_enabled) {
+			angular_acceleration_filtered = _pindi_lp_filter_acceleration[axis].apply(angular_acceleration);
+			continue;
+		}
+#endif
+		angular_acceleration_filtered = _lp_filter_acceleration[axis].update(angular_acceleration);
 	}
 
 	return angular_acceleration_filtered;

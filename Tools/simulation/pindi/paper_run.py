@@ -103,10 +103,11 @@ def write_model(directory, instance, protocol, original_imu):
     return path
 
 
-def paper_parameters(method, exp1=False, tau=0.03, kc=3, h1_scale=1.0):
+def paper_parameters(method, exp1=False, tau=0.03, kc=3, h1_scale=None):
     params = experiment_parameters(method)
     params.update({
         "USER_PINDI_TAU": tau, "USER_PINDI_FB": 0 if exp1 else 1,
+        "USER_PINDI_H1": int(h1_scale is None),
         "IMU_GYRO_CUTOFF": 0.0, "MC_INDI_T_DLY": 0.0,
         "MC_ROLL_P": 6.0, "MC_PITCH_P": 6.0, "MC_YAW_P": 5.0,
         "MC_INDI_R_P": 12.0, "MC_INDI_P_P": 12.0, "MC_INDI_Y_P": 12.0,
@@ -119,7 +120,8 @@ def paper_parameters(method, exp1=False, tau=0.03, kc=3, h1_scale=1.0):
         params[f"CA_SV_CS{vane}_TRQ_Y"] = scales[1]
     if exp1:
         params.update({"IMU_DGYRO_CUTOFF": 30.0, "CA_TORQ_CUTOFF": 0.0})
-    params["IMU_DGYRO_CUTOFF"] *= h1_scale
+    if h1_scale is not None:
+        params["IMU_DGYRO_CUTOFF"] *= h1_scale
     return params
 
 
@@ -189,7 +191,7 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
                 end_time = 200
             for at, param, value in changes:
                 flight.hold_until(origin + at)
-                if param == "IMU_DGYRO_CUTOFF":
+                if param == "IMU_DGYRO_CUTOFF" and h1_scale is not None:
                     value *= h1_scale
                 flight.param(param, value)
             flight.hold_until(origin + end_time)
@@ -305,9 +307,10 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--original-imu", action="store_true", help="Use historical IMU noise for a sensitivity check")
     parser.add_argument("--current-wls-weights", action="store_true", help="Use current normalized PX4 WLS weights for comparison")
-    parser.add_argument("--h1-scale", type=float, default=0.7, help="Scale the paper's H1 cutoffs for the current first-order filter")
+    parser.add_argument("--h1-scale", type=float,
+                        help="Use the first-order H1 and scale the paper's cutoffs by this factor (e.g. 0.7)")
     args = parser.parse_args()
-    if not math.isfinite(args.h1_scale) or args.h1_scale <= 0:
+    if args.h1_scale is not None and (not math.isfinite(args.h1_scale) or args.h1_scale <= 0):
         parser.error("--h1-scale must be positive and finite")
     cases = [(protocol, method) for protocol in args.protocol
              for method in (args.methods if protocol == "exp2" else ("PCA",))]
