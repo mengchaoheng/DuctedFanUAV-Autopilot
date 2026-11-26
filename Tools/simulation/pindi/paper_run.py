@@ -54,7 +54,7 @@ parameter_update 0 0
 """
 
 
-def write_model(directory, instance, protocol, native_imu):
+def write_model(directory, instance, protocol, original_imu):
     generated = CLASSIC / "models/ductedfan4/ductedfan4.sdf"
     if not generated.exists():
         raise FileNotFoundError("Build gazebo-classic_ductedfan4 once with DONT_RUN=1 to generate its SDF")
@@ -79,7 +79,7 @@ def write_model(directory, instance, protocol, native_imu):
         elif plugin.find("motorConstant") is not None:
             set_value(plugin, "motorConstant", "8.96e-6")
             set_value(plugin, "maxRotVelocity", 2450)
-        elif plugin.get("name") == "gazebo_imu_plugin" and not native_imu:
+        elif plugin.get("name") == "gazebo_imu_plugin" and original_imu:
             for key, value in {
                 "gyroscopeNoiseDensity": 0.004, "gyroscopeRandomWalk": 3.8785e-4,
                 "gyroscopeBiasCorrelationTime": 1000, "gyroscopeTurnOnBiasSigma": 0.0087,
@@ -106,7 +106,7 @@ def write_model(directory, instance, protocol, native_imu):
 def paper_parameters(method, exp1=False, tau=0.03, kc=3):
     params = experiment_parameters(method)
     params.update({
-        "USER_PINDI_TAU": tau, "USER_PINDI_FB": 0 if exp1 else 1,
+        "USER_PINDI_TAU": tau, "USER_PINDI_FB": 0 if exp1 else 1, "USER_PINDI_H1": 1,
         "IMU_GYRO_CUTOFF": 0.0, "MC_INDI_T_DLY": 0.0,
         "MC_ROLL_P": 6.0, "MC_PITCH_P": 6.0, "MC_YAW_P": 5.0,
         "MC_INDI_R_P": 12.0, "MC_INDI_P_P": 12.0, "MC_INDI_Y_P": 12.0,
@@ -122,13 +122,23 @@ def paper_parameters(method, exp1=False, tau=0.03, kc=3):
     return params
 
 
-def fly_protocol(flight, protocol, method, count, gazebo_log):
+def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weights):
     match = protocol.split("=")
     is_sweep = len(match) == 2
     is_staged = protocol in STAGED_PROTOCOLS
     tau = float(match[1]) if match[0] == "tau" else 0.03
     kc = float(match[1]) if match[0] == "kc" else 3
     params = paper_parameters(method, exp1=is_staged)
+    if method == "WLS" and not current_wls_weights:
+        vane_range = math.radians(20)
+        roll_pitch_wrench = math.sqrt(2) * 3 * 0.167 * vane_range
+        yaw_wrench = 4 * 3 * 0.069 * vane_range
+        # Undo the DF4 torque normalization and divide by inertia to recover
+        # the paper objective in rad/s², with vane commands weighted in radians.
+        params.update({"CA_WLS_R_W": roll_pitch_wrench / 0.01149,
+                       "CA_WLS_P_W": roll_pitch_wrench / 0.01153,
+                       "CA_WLS_Y_W": yaw_wrench / 0.00487,
+                       "CA_WLS_U_W": vane_range})
     if protocol == "exp2":
         params["USER_TEST_NUM"] = count
     # Configure the four-stage flight in rcS, before simulation time advances.
@@ -183,9 +193,9 @@ def fly_protocol(flight, protocol, method, count, gazebo_log):
             flight.land()
 
 
-def run_case(directory, build, instance, protocol, method, count, speed, seed, native_imu):
+def run_case(directory, build, instance, protocol, method, count, speed, seed, original_imu, current_wls_weights):
     directory.mkdir()
-    model = write_model(directory, instance, protocol, native_imu)
+    model = write_model(directory, instance, protocol, original_imu)
     rootfs = directory / "rootfs"
     logging = rootfs / "etc/logging"
     # PX4 maps its readonly init scripts under rootfs/etc. The separate logger
@@ -258,7 +268,7 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed, n
                 raise RuntimeError("PX4 logger did not start with the paper profile")
             print(f"{directory.name}: starting {protocol}", flush=True)
             flight = Experiment(14540 + instance)
-            fly_protocol(flight, protocol, method, count, directory / "gazebo.log")
+            fly_protocol(flight, protocol, method, count, directory / "gazebo.log", current_wls_weights)
             logs = list(rootfs.glob("log/*/*.ulg"))
             if len(logs) != 1:
                 raise RuntimeError(f"{directory.name}: expected one ULog, found {len(logs)}")
@@ -288,7 +298,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=4, choices=range(1, 9))
     parser.add_argument("--first-instance", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--native-imu", action="store_true", help="Use current DF4 IMU noise for a sensitivity check")
+    parser.add_argument("--original-imu", action="store_true", help="Use historical IMU noise for a sensitivity check")
+    parser.add_argument("--current-wls-weights", action="store_true", help="Use current normalized PX4 WLS weights for comparison")
     args = parser.parse_args()
     cases = [(protocol, method) for protocol in args.protocol
              for method in (args.methods if protocol == "exp2" else ("PCA",))]
@@ -304,7 +315,7 @@ def main():
                 name = method if protocol == "exp2" else protocol
                 jobs[name] = pool.submit(run_case, output / name, args.build.resolve(),
                                          args.first_instance + index, protocol, method, args.count,
-                                         args.speed, args.seed, args.native_imu)
+                                         args.speed, args.seed, args.original_imu, args.current_wls_weights)
             for name, job in jobs.items():
                 try:
                     job.result()

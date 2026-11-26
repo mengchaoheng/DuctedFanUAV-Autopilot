@@ -25,7 +25,8 @@ TOPICS = (
     "vehicle_attitude", "vehicle_attitude_setpoint", "vehicle_local_position",
     "vehicle_local_position_setpoint", "allocation_value",
     "control_allocator_status", "control_allocator_diagnostics", "rate_ctrl_status",
-    "vehicle_status", "allocation_feedback_filter_status",
+    "vehicle_status", "allocation_feedback_filter_status", "actuator_controls_0",
+    "vehicle_angular_acceleration", "vehicle_torque_setpoint", "actuator_servos",
 )
 
 
@@ -311,6 +312,12 @@ def plot_exp1(run, archive, output):
             if len(original) < 6:
                 rates, _ = flight.errors(150e6 + np.arange(25_000) * 4000)
                 original[legacy_value] = np.linalg.norm(rates, axis=1)
+        # The 90 ms run was archived alongside the other ULogs but was omitted
+        # from the paper plotting directory. Include its recorded time window.
+        if sweep == "tau" and (archive / "03_33_25.ulg").is_file():
+            flight = Flight(read_log(archive / "03_33_25.ulg"), True)
+            rates, _ = flight.errors(150e6 + np.arange(25_000) * 4000)
+            original[0.09] = np.linalg.norm(rates, axis=1)
         unstable, missing = [], []
         for directory in run.glob(f"{sweep}=*"):
             value = float(directory.name.split("=")[1])
@@ -372,8 +379,114 @@ def plot_exp1(run, archive, output):
         save(fig, output / f"Figure_{name}.png")
 
 
-def plot_corrected_cutoffs(directory, archive, output):
-    log = read_log(archive / "07_12_00.ulg")
+def corrected_events(log, original):
+    keys = {"IMU_DGYRO_CUTOFF": "$H_1$"}
+    keys["USER_CS_CUTOFF" if original else "CA_TORQ_CUTOFF"] = "$H_2$"
+    feedback = {
+        ("USER_USE_TAUI", 1): "INDI", ("USER_USE_U", 0): r"$\hat u_0=0$",
+    } if original else {("USER_PINDI_FB", 1): "INDI", ("USER_PINDI_FB", 2): r"$\hat u_0=0$"}
+    events = {}
+    for time, key, value in log.changed_parameters:
+        time = time / 1e6
+        if time >= 175:
+            break
+        if key in keys:
+            events[time] = f"{keys[key]} {value:g} Hz"
+        elif (key, value) in feedback and feedback[key, value] not in events.values():
+            events.setdefault(time, feedback[key, value])
+    return events
+
+
+def plot_corrected_traces(flights, current_disturbance_start, output):
+    states, state_axes = plt.subplots(3, 2, sharex=True, sharey="row", figsize=(13, 6), layout="constrained")
+    controls, control_axes = plt.subplots(3, 2, sharex=True, sharey="row", figsize=(13, 6), layout="constrained")
+    xy, xy_axes = plt.subplots(1, 2, sharex=True, sharey=True, figsize=(9, 5), layout="constrained")
+    yaw, yaw_axes = plt.subplots(3, 1, sharex=True, sharey=True, figsize=(9, 6), layout="constrained")
+    for ax, (label, flight) in zip(yaw_axes, flights):
+        start = next(t for t, key, value in flight.log.changed_parameters if key == "IMU_DGYRO_CUTOFF" and value == 8)
+        grid = np.arange(0, 6, 0.004) * 1e6 + start
+        for measured, style, name in ((flight.rate, "-", "Measured"), (flight.rate_sp, "--", "Setpoint")):
+            ax.plot((grid - start) / 1e6, np.rad2deg(interpolate(*measured, grid)[:, 2]), style, lw=.85, label=name)
+        ax.set_title(label, loc="left", fontsize=10)
+        ax.grid(alpha=.24)
+    yaw_axes[0].legend(loc="upper right", ncol=2, fontsize=8)
+    yaw.supylabel("Yaw rate (deg/s)")
+    yaw.supxlabel("Time after setting angular-acceleration feedback cutoff to 8 Hz (s)")
+    save(yaw, output / "Experiment_1_yaw_bypass.png")
+
+    for column, (label, flight) in enumerate(flights[1:]):
+        log = flight.log
+        time = np.arange(30, 175, 0.004)
+        grid = time * 1e6
+
+        def sample(topic, key, instance=0):
+            return interpolate(*series(log, topic, (key,), instance), grid)[:, 0]
+
+        if flight.original:
+            alpha = sample("vehicle_angular_acceleration", "xyz[0]")
+            trim = sample("actuator_controls_0", "indi_fb[0]")
+            error = sample("actuator_controls_0", "error_fb[0]")
+            vane = np.rad2deg(sample("allocation_value", "u_ultimate[0]"))
+        else:
+            alpha = sample("vehicle_angular_velocity", "xyz_derivative[0]")
+            scale = sample("allocation_value", "torque_setpoint_scale[0]") * INERTIA[0]
+            trim = sample("vehicle_torque_setpoint", "xyz_indi_feedback[0]", 1) / scale
+            error = sample("vehicle_torque_setpoint", "xyz[0]", 1) / scale - trim
+            vane = 20 * sample("actuator_servos", "control[0]")
+
+        omega = interpolate(*flight.rate, grid)
+        # The published corrected ULog uses a different clock origin. Recover
+        # its onset (~27.3 s) from the roll moment balance before INDI engages.
+        disturbance_start = 27.3 if flight.original else current_disturbance_start
+        expected_trim = (0.1 * np.sin(2 * np.pi * 0.2 * (time - disturbance_start))
+                         - np.cross(omega, omega * INERTIA)[:, 0]) / INERTIA[0]
+        angle, desired_angle = (np.rad2deg(interpolate(*signal, grid)[:, 0]) for signal in (flight.att, flight.att_sp))
+        rate, desired_rate = (np.rad2deg(interpolate(*signal, grid)[:, 0]) for signal in (flight.rate, flight.rate_sp))
+        state = ((angle, desired_angle, "Roll angle (deg)"), (rate, desired_rate, "Roll rate (deg/s)"),
+                 (alpha, None, "Roll acceleration (rad/s²)"))
+        control = ((-trim, expected_trim, r"$-\nu_h$ (rad/s²)"), (error, None, r"$\nu_c$ (rad/s²)"),
+                   (vane, None, r"Vane $u_1$ (deg)"))
+        events = corrected_events(log, flight.original)
+        for panel, traces, color, ref_label in ((state_axes, state, "#9b3559", "Setpoint"),
+                                                (control_axes, control, "#693b9b", "Expected from applied torque")):
+            panel[0, column].set_title(label)
+            for row, (actual, reference, unit) in enumerate(traces):
+                axis = panel[row, column]
+                axis.plot(time, actual, color=color, lw=.8, label="Logged")
+                if reference is not None:
+                    axis.plot(time, reference, color="#354151", lw=.8, linestyle="--", label=ref_label)
+                for index, (event, tag) in enumerate(events.items()):
+                    axis.axvline(event, color="#8793a1", linewidth=.65, alpha=.85)
+                    if row == 0:
+                        axis.text(event + .7, .04 + .09 * (index % 2), tag, transform=axis.get_xaxis_transform(),
+                                  fontsize=7, color="#273c50", bbox={"facecolor": "white", "edgecolor": "none", "pad": .4})
+                if column == 0:
+                    axis.set_ylabel(unit)
+                axis.grid(alpha=.21)
+            panel[0, column].legend(loc="upper right", ncol=2, fontsize=7)
+
+        position = np.column_stack([sample("vehicle_local_position", key) for key in ("x", "y")])
+        target = np.column_stack([sample("vehicle_local_position_setpoint", key) for key in ("x", "y")])
+        axis = xy_axes[column]
+        axis.scatter(0, 0, marker="s", color="#e1ad27", edgecolor="#343b42", zorder=4, label="Hold setpoint")
+        edges = [30, *[t for t, name in events.items() if name in ("INDI", "$H_2$ 20 Hz", "$H_2$ 1 Hz", r"$\hat u_0=0$")], 175]
+        for start, end, tag, color in zip(edges, edges[1:], ("Rate P", "INDI, bypass", "20/8/5 Hz", "1/0.5/0.3 Hz", "Zero vane feedback"),
+                                          ("#285779", "#619ab9", "#cc6e2d", "#277356", "#97577c")):
+            segment = (time >= start) & (time < end)
+            axis.plot(*(position[segment] - target[segment]).T, label=tag, color=color, lw=.95)
+        axis.set(title=label, xlabel="North of hold setpoint (m)", aspect="equal")
+        axis.grid(alpha=.22)
+    xy_axes[0].set_ylabel("East of hold setpoint (m)")
+    xy_axes[1].legend(loc="best", fontsize=7)
+    for figure, name in ((states, 9), (controls, 10), (xy, 11)):
+        if name != 11:
+            figure.supxlabel("Simulation time (s)")
+        save(figure, output / f"Figure_{name}_corrected.png")
+
+
+def plot_corrected_cutoffs(directory, archive, output, corrected_reference):
+    log = read_log(corrected_reference or archive / "07_12_00.ulg")
+    current = flight_log(directory)
     values = (20, 8, 5, 1, 0.5, 0.3)
     fig, axes = plt.subplots(1, 3, figsize=(10, 3.5), layout="constrained")
     with (output / "experiment1_corrected_cutoffs.csv").open("w", newline="") as stream:
@@ -382,7 +495,7 @@ def plot_corrected_cutoffs(directory, archive, output):
         for original, data, key, stop, topic, field, label in (
             (True, log, "USER_CS_CUTOFF", "USER_USE_U", "allocation_value",
              "filter_cutoff_hz", "Original corrected"),
-            (False, flight_log(directory), "CA_TORQ_CUTOFF", "USER_PINDI_FB", "allocation_feedback_filter_status",
+            (False, current, "CA_TORQ_CUTOFF", "USER_PINDI_FB", "allocation_feedback_filter_status",
              "torque_filter_cutoff_hz", "Current"),
         ):
             changes = [(t, round(cutoff, 2)) for t, name, cutoff in data.changed_parameters if key == name]
@@ -412,6 +525,12 @@ def plot_corrected_cutoffs(directory, archive, output):
         axis.grid(alpha=.23)
     axes[0].legend(fontsize=8)
     save(fig, output / "Experiment_1_corrected_cutoffs.png")
+    old = read_log(archive / "01_43_51.ulg")
+    plot_corrected_traces([
+        (label, Flight(data, original))
+        for label, data, original in (("Paper log before the cutoff fix", old, True),
+                                      ("Published corrected run", log, True), ("Current SITL", current, False))
+    ], model_load_time(directory) + 30, output)
 
 
 def main():
@@ -422,6 +541,7 @@ def main():
     parser.add_argument("--count", type=int, default=100)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--exp1-run", type=Path, help="Run directory containing the Experiment 1 cases")
+    parser.add_argument("--corrected-reference", type=Path, help="Corrected Experiment 1 ULog if separate from --original")
     parser.add_argument("--exp1-only", action="store_true", help="Generate only Experiment 1 figures")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -431,7 +551,7 @@ def main():
         plot_exp1(args.exp1_run, args.original, args.output)
         corrected = args.exp1_run / "exp1-corrected"
         if corrected.is_dir():
-            plot_corrected_cutoffs(corrected, args.original, args.output)
+            plot_corrected_cutoffs(corrected, args.original, args.output, args.corrected_reference)
 
 
 if __name__ == "__main__":
