@@ -174,6 +174,9 @@ private:
 	AlphaFilter<float> _output_lpf_yaw;
 
 	DEFINE_PARAMETERS(
+		(ParamInt<px4::params::SYS_AUTOSTART>) _param_sys_autostart,
+		(ParamFloat<px4::params::USER_PINDI_TAU>) _param_user_pindi_tau,
+		(ParamInt<px4::params::USER_PINDI_FB>) _param_user_pindi_fb,
 		(ParamFloat<px4::params::MC_ROLLRATE_P>) _param_mc_rollrate_p,
 		(ParamFloat<px4::params::MC_ROLLRATE_I>) _param_mc_rollrate_i,
 		(ParamFloat<px4::params::MC_RR_INT_LIM>) _param_mc_rr_int_lim,

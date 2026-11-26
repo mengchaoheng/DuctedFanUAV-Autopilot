@@ -187,8 +187,19 @@ MulticopterRateControl::computeIndiTorqueSetpoint(const Vector3f &rates, const V
 	}
 
 	const hrt_abstime indi_start = hrt_absolute_time();
+	Vector3f acceleration_feedback = angular_accel;
+#if defined(__PX4_POSIX)
+	if (_param_sys_autostart.get() == 22002 && _param_user_pindi_tau.get() >= 0.f
+	    && _param_user_pindi_fb.get() != 1) {
+		allocated_torque.setZero();
+
+		if (_param_user_pindi_fb.get() == 0) {
+			acceleration_feedback.setZero();
+		}
+	}
+#endif
 	const IndiControl::Output physical_output =
-		_indi_control.update(rates, rates_setpoint, angular_accel, allocated_torque);
+		_indi_control.update(rates, rates_setpoint, acceleration_feedback, allocated_torque);
 
 	indi_feedback = output_scale.emult(physical_output.feedback_torque);
 	torque_setpoint = output_scale.emult(physical_output.rate_error_torque + physical_output.feedback_torque);

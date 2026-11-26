@@ -25,3 +25,4 @@ int8 solver_status                      # One of SOLVER_STATUS_* above
 int8 solver_err
 float32 solver_rho                     # Dimensionless method-dependent solver value; LPCA/PCA direction/scale factor, 0 when unused
 float32 allocation_running_time         # [us] Latest complete allocate() call time for this matrix
+float32[4] pindi_vane_command            # DF4 paper profile, clean normalized vane command before actuator dynamics; NaN otherwise

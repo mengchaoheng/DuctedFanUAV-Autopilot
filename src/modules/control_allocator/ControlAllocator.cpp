@@ -728,6 +728,21 @@ ControlAllocator::Run()
 			_control_allocation[i]->clipActuatorSetpoint();
 		}
 
+		if (pindiVaneModelEnabled()) {
+			const float tau = _param_user_pindi_tau.get();
+			const float weight = tau > FLT_EPSILON ? -expm1f(-dt / tau) : 1.f;
+			const auto &setpoint = _control_allocation[1]->getActuatorSetpoint();
+
+			for (int vane = 0; vane < 4; ++vane) {
+				if (_armed && PX4_ISFINITE(setpoint(vane))) {
+					_pindi_vane_state(vane) += weight * (setpoint(vane) - _pindi_vane_state(vane));
+
+				} else {
+					_pindi_vane_state(vane) = 0.f;
+				}
+			}
+		}
+
 		// Form one physical INDI feedback sample from the final post-processed
 		// setpoints. CA0/9 use matrix 0; CA16/17 use force matrix 0 and torque matrix 1.
 		if (_publish_controls && indi_feedback_supported()) {
@@ -945,6 +960,12 @@ ControlAllocator::publish_control_allocator_diagnostics(int matrix_index)
 	diagnostic.solver_err = diagnostics.solver_err;
 	diagnostic.solver_rho = diagnostics.solver_rho;
 	diagnostic.allocation_running_time = static_cast<float>(_allocation_running_time_us[matrix_index]);
+	const bool log_vane_command = matrix_index == 1 && pindiVaneModelEnabled();
+
+	for (int vane = 0; vane < 4; ++vane) {
+		diagnostic.pindi_vane_command[vane] = log_vane_command ? allocation->getActuatorSetpoint()(vane) : NAN;
+	}
+
 	_control_allocator_diagnostics_pub[matrix_index].publish(diagnostic);
 }
 
@@ -1066,6 +1087,17 @@ ControlAllocator::pindiVaneBias() const
 	return 0.f;
 }
 
+bool
+ControlAllocator::pindiVaneModelEnabled() const
+{
+#if defined(__PX4_POSIX)
+	return _param_sys_autostart.get() == 22002 && _num_control_allocation == 2
+	       && _param_ca_airframe.get() == 16 && _num_actuators[1] == 4 && _param_user_pindi_tau.get() >= 0.f;
+#else
+	return false;
+#endif
+}
+
 void
 ControlAllocator::publish_actuator_controls()
 {
@@ -1107,6 +1139,7 @@ ControlAllocator::publish_actuator_controls()
 	if (_num_actuators[1] > 0) {
 		int servos_idx;
 		const float vane_bias = _armed && _num_actuators[1] == 4 ? pindiVaneBias() : 0.f;
+		const bool vane_model_enabled = pindiVaneModelEnabled();
 		// Legacy signs in normalized actuator order. The simulator's middle two
 		// joints have reversed input scaling. Keep B*u based on the clean command.
 		static constexpr float bias_sign[4] {-1.f, 1.f, 1.f, -1.f};
@@ -1114,6 +1147,10 @@ ControlAllocator::publish_actuator_controls()
 		for (servos_idx = 0; servos_idx < _num_actuators[1] && servos_idx < actuator_servos_s::NUM_CONTROLS; servos_idx++) {
 			int selected_matrix = _control_allocation_selection_indexes[actuator_idx];
 			float actuator_sp = _control_allocation[selected_matrix]->getActuatorSetpoint()(actuator_idx_matrix[selected_matrix]);
+
+			if (vane_model_enabled && PX4_ISFINITE(actuator_sp)) {
+				actuator_sp = _pindi_vane_state(servos_idx);
+			}
 
 			if (vane_bias > 0.f && PX4_ISFINITE(actuator_sp)) {
 				actuator_sp = math::constrain(actuator_sp + bias_sign[servos_idx] * vane_bias, -1.f, 1.f);
@@ -1253,13 +1290,14 @@ ControlAllocator::calculate_allocation_wrench(int matrix_index,
 	const ControlAllocation *allocation = _control_allocation[matrix_index];
 	ControlAllocation::ActuatorVector actuator_delta;
 	actuator_delta.setZero();
+	const bool vane_model = matrix_index == 1 && pindiVaneModelEnabled();
 
 	for (int actuator = 0; actuator < allocation->numConfiguredActuators(); actuator++) {
 		const float actuator_sp = allocation->getActuatorSetpoint()(actuator);
 		const float actuator_trim = allocation->_actuator_trim(actuator);
 
 		if (PX4_ISFINITE(actuator_sp)) {
-			actuator_delta(actuator) = actuator_sp - actuator_trim;
+			actuator_delta(actuator) = (vane_model ? _pindi_vane_state(actuator) : actuator_sp) - actuator_trim;
 
 		} else if (matrix_index == 0 && (_stopped_motors & (ActuatorBitmask{1} << actuator))) {
 			// Supported layouts keep stopped motors in matrix 0. They are published

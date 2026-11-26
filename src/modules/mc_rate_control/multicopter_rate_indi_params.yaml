@@ -1,5 +1,16 @@
 module_name: mc_rate_control
 parameters:
+- group: PINDI SITL
+  definitions:
+    USER_PINDI_FB:
+      description:
+        short: PINDI Experiment 1 trim feedback mode for DF4 Classic
+      type: enum
+      values:
+        0: Rate error term only
+        1: Angular acceleration and estimated vane torque
+        2: Angular acceleration with zero estimated vane torque
+      default: 1
 - group: Multicopter Rate INDI
   definitions:
     MC_INDI_R_P:

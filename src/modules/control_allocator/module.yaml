@@ -23,6 +23,16 @@ parameters:
             max: 0.1745329
             decimal: 5
             default: 0.13962634
+        USER_PINDI_TAU:
+            description:
+                short: DF4 Classic PINDI experiment vane time constant
+                long: A negative value selects the native actuator path. A nonnegative value enables the simulated first-order vane and feeds the clean vane state to INDI.
+            type: float
+            unit: s
+            min: -1
+            max: 0.2
+            decimal: 3
+            default: -1
     - group: Geometry
       definitions:
         CA_AIRFRAME:

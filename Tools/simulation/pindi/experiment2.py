@@ -18,10 +18,10 @@ POSITION_AND_YAW_MASK = 0x9F8
 
 
 class Experiment:
-    def __init__(self):
+    def __init__(self, port=14540):
         from pymavlink import mavutil
 
-        self.link = mavutil.mavlink_connection("udpin:127.0.0.1:14540", source_system=245)
+        self.link = mavutil.mavlink_connection(f"udpin:127.0.0.1:{port}", source_system=245)
         self.mav = mavutil.mavlink
         self.system = 0
         self.position = None
@@ -75,6 +75,10 @@ class Experiment:
         self.until(lambda: self.position.time_boot_ms - start >= seconds * 1000,
                    f"{seconds:g} simulation seconds", timeout=max(30, seconds * 6))
 
+    def hold_until(self, seconds, timeout=90):
+        self.until(lambda: self.position.time_boot_ms >= seconds * 1000,
+                   f"simulation clock {seconds:g} s", timeout)
+
     def command(self, name, *args):
         self.link.mav.command_long_send(self.system, 1, name, 0, *args, *([0] * (7 - len(args))))
 
@@ -119,17 +123,13 @@ class Experiment:
         self.until(acknowledged, name, timeout=12)
         return self.params[name]
 
-    def fly(self, methods):
+    def takeoff(self, parameters):
         self.until(lambda: self.system != 0, "local SITL heartbeat")
         if self.param("SYS_AUTOSTART") != 22002 or self.armed():
             raise RuntimeError("Start with a disarmed DF4 Gazebo Classic SITL (SYS_AUTOSTART=22002)")
         self.command(self.mav.MAV_CMD_SET_MESSAGE_INTERVAL, self.mav.MAVLINK_MSG_ID_LOCAL_POSITION_NED, 50_000)
         self.until(lambda: self.position is not None, "local position")
-        for name, value in {
-            "COM_RC_IN_MODE": 4, "USER_ADD_REF": 0, "USER_ADD_DIST": 0, "USER_DIST_MAG": math.radians(8),
-            "MPC_EN": 0, "MPC_INDI_ACC_EN": 0, "MC_INDI_RATE_EN": 1, "MC_YAW_WEIGHT": 1.0,
-            "IMU_DGYRO_CUTOFF": 10.0, "CA_TORQ_CUTOFF": 10.0, "CA_METHOD": METHODS[methods[0]],
-        }.items():
+        for name, value in parameters.items():
             self.param(name, value)
 
         x, y, ground = self.position.x, self.position.y, self.position.z
@@ -144,10 +144,20 @@ class Experiment:
             return False
 
         self.until(arm, "arming")
+        self.target = (x, y, ground - 2.5, 0)
+        self.until(lambda: abs(self.position.z - self.target[2]) < 0.25, "2.5 m takeoff")
+        self.wait(5)
+
+    def land(self):
+        self.param("USER_ADD_REF", 0)
+        self.param("USER_ADD_DIST", 0)
+        self.mode(4, 6)  # PX4 Auto Land
+        self.target = None
+        self.until(lambda: not self.armed(), "landing and disarming", timeout=60)
+
+    def fly(self, methods):
+        self.takeoff(experiment_parameters(methods[0]))
         try:
-            self.target = (x, y, ground - 2.5, 0)
-            self.until(lambda: abs(self.position.z - self.target[2]) < 0.25, "2.5 m takeoff")
-            self.wait(5)
             self.param("USER_ADD_DIST", 1)
             self.wait(6)
             for name in methods:
@@ -159,11 +169,16 @@ class Experiment:
                 self.param("USER_ADD_REF", 0)
                 self.wait(2)
         finally:
-            self.param("USER_ADD_REF", 0)
-            self.param("USER_ADD_DIST", 0)
-            self.mode(4, 6)  # PX4 Auto Land
-            self.target = None
-            self.until(lambda: not self.armed(), "landing and disarming", timeout=60)
+            self.land()
+
+
+def experiment_parameters(method):
+    return {
+        "COM_RC_IN_MODE": 4, "USER_ADD_REF": 0, "USER_TEST_NUM": 1,
+        "USER_ADD_DIST": 0, "USER_DIST_MAG": math.radians(8),
+        "MPC_EN": 0, "MPC_INDI_ACC_EN": 0, "MC_INDI_RATE_EN": 1, "MC_YAW_WEIGHT": 1.0,
+        "IMU_DGYRO_CUTOFF": 10.0, "CA_TORQ_CUTOFF": 10.0, "CA_METHOD": METHODS[method],
+    }
 
 
 def analyze(path, methods):

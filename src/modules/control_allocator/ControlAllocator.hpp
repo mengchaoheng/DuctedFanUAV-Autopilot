@@ -279,6 +279,8 @@ private:
 	void update_allocation_feedback_sample_rate(float sample_interval_s);
 	void update_allocation_feedback_filter_config(float sample_freq, uint8_t event_flag);
 	float pindiVaneBias() const;
+	bool pindiVaneModelEnabled() const;
+	matrix::Vector4f _pindi_vane_state{};
 
 	bool _allocation_feedback_filters_configured{false};
 	math::WelfordMean<float> _allocation_feedback_sample_interval{};
@@ -295,6 +297,7 @@ private:
 		(ParamInt<px4::params::SYS_AUTOSTART>) _param_sys_autostart,
 		(ParamBool<px4::params::USER_ADD_DIST>) _param_user_add_dist,
 		(ParamFloat<px4::params::USER_DIST_MAG>) _param_user_dist_mag,
+		(ParamFloat<px4::params::USER_PINDI_TAU>) _param_user_pindi_tau,
 		(ParamInt<px4::params::CA_AIRFRAME>) _param_ca_airframe,
 		(ParamInt<px4::params::CA_METHOD>) _param_ca_method,
 		(ParamInt<px4::params::CA_FAILURE_MODE>) _param_ca_failure_mode,

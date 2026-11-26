@@ -472,19 +472,23 @@ float MulticopterPositionControl::updatePindiYawReference(const vehicle_local_po
 	    || !_vehicle_control_mode.flag_multicopter_position_control_enabled
 	    || _vehicle_land_detected.landed || !PX4_ISFINITE(position.heading)) {
 		_pindi_yaw_start = 0;
+		_pindi_yaw_completed = 0;
+		_pindi_yaw_waiting = false;
 		return NAN;
 	}
 
-	if (rising_edge) {
+	if (rising_edge || (_pindi_yaw_waiting && _pindi_yaw_completed < _param_user_test_num.get()
+			    && position.timestamp_sample - _pindi_yaw_start >= 14_s)) {
 		_pindi_yaw_start = position.timestamp_sample;
 		_pindi_yaw_baseline = position.heading;
+		_pindi_yaw_waiting = false;
 		PX4_INFO("PINDI yaw square started");
 
 	} else if (_pindi_yaw_start != 0 && position.heading_reset_counter != _heading_reset_counter) {
 		_pindi_yaw_baseline = wrap_pi(_pindi_yaw_baseline + position.delta_heading);
 	}
 
-	if (_pindi_yaw_start != 0) {
+	if (_pindi_yaw_start != 0 && !_pindi_yaw_waiting) {
 		const hrt_abstime elapsed = position.timestamp_sample - _pindi_yaw_start;
 
 		if (elapsed < 2_s || (elapsed >= 6_s && elapsed < 8_s)) {
@@ -496,7 +500,13 @@ float MulticopterPositionControl::updatePindiYawReference(const vehicle_local_po
 			return wrap_pi(_pindi_yaw_baseline + offset);
 		}
 
-		_pindi_yaw_start = 0;
+		++_pindi_yaw_completed;
+		_pindi_yaw_waiting = _pindi_yaw_completed < _param_user_test_num.get();
+
+		if (!_pindi_yaw_waiting) {
+			_pindi_yaw_start = 0;
+		}
+
 		PX4_INFO("PINDI yaw square done");
 	}
 #else
