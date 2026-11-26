@@ -467,6 +467,7 @@ float MulticopterPositionControl::updatePindiYawReference(const vehicle_local_po
 	const bool position_hold = mode == vehicle_status_s::NAVIGATION_STATE_AUTO_LOITER
 				   || mode == vehicle_status_s::NAVIGATION_STATE_POSCTL
 				   || mode == vehicle_status_s::NAVIGATION_STATE_OFFBOARD;
+	const bool experiment_position_mode = mode == vehicle_status_s::NAVIGATION_STATE_POSCTL;
 
 	if (!requested || !position_hold || !_vehicle_control_mode.flag_armed
 	    || !_vehicle_control_mode.flag_multicopter_position_control_enabled
@@ -484,7 +485,8 @@ float MulticopterPositionControl::updatePindiYawReference(const vehicle_local_po
 		_pindi_yaw_waiting = false;
 		PX4_INFO("PINDI yaw square started");
 
-	} else if (_pindi_yaw_start != 0 && position.heading_reset_counter != _heading_reset_counter) {
+	} else if ((_pindi_yaw_start != 0 || (experiment_position_mode && _pindi_yaw_completed > 0))
+		   && position.heading_reset_counter != _heading_reset_counter) {
 		_pindi_yaw_baseline = wrap_pi(_pindi_yaw_baseline + position.delta_heading);
 	}
 
@@ -508,6 +510,12 @@ float MulticopterPositionControl::updatePindiYawReference(const vehicle_local_po
 		}
 
 		PX4_INFO("PINDI yaw square done");
+	}
+
+	// In the paper's Position-mode test, the heading stays at the reference
+	// between waves. Releasing it to the stick task can capture the last step.
+	if (experiment_position_mode && _pindi_yaw_completed > 0) {
+		return _pindi_yaw_baseline;
 	}
 #else
 	(void)position;
@@ -771,9 +779,11 @@ void MulticopterPositionControl::Run()
 				math::max(speed_down, 0.f));
 
 			trajectory_setpoint_s control_setpoint = _setpoint;
+			const bool experiment_position_yaw = PX4_ISFINITE(pindi_yaw)
+					&& _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_POSCTL;
 
 			if (PX4_ISFINITE(pindi_yaw)) {
-				control_setpoint.yaw = pindi_yaw;
+				control_setpoint.yaw = experiment_position_yaw ? _pindi_yaw_baseline : pindi_yaw;
 				control_setpoint.yawspeed = 0.f;
 			}
 
@@ -926,6 +936,15 @@ void MulticopterPositionControl::Run()
 			// Publish attitude setpoint output
 			vehicle_attitude_setpoint_s attitude_setpoint{};
 			_control.getAttitudeSetpoint(attitude_setpoint);
+
+			if (experiment_position_yaw) {
+				// The paper changes yaw after the position loop computes roll
+				// and pitch. Keep that injection point for the Position SITL test.
+				Eulerf commanded_attitude{Quatf{attitude_setpoint.q_d}};
+				commanded_attitude(2) = pindi_yaw;
+				Quatf{commanded_attitude}.copyTo(attitude_setpoint.q_d);
+			}
+
 			attitude_setpoint.timestamp = hrt_absolute_time();
 			_vehicle_attitude_setpoint_pub.publish(attitude_setpoint);
 

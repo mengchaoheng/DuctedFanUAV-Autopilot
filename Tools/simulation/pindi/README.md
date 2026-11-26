@@ -11,8 +11,11 @@
 ```sh
 DONT_RUN=1 make px4_sitl gazebo-classic_ductedfan4
 
-python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-100-historical-imu \
+python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-100-historical-posctl \
   --count 100 --jobs 4 --speed 6
+
+python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-fig16-historical-traces \
+  --protocol exp2-traces --jobs 1 --speed 6
 
 python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-exp1-historical-imu \
   --protocol exp1 exp1-5hz exp1-corrected tau=0.008 tau=0.01 tau=0.03 tau=0.05 tau=0.07 tau=0.08 \
@@ -26,7 +29,11 @@ python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-exp1-historic
 
 **Experiment 1。** 起飞稳定后进入原 ULog 使用的 Auto Hold。`exp1-corrected` 按补充 ULog `07_12_00.ulg` 的时序复跑，是 Fig. 9*–11* 的对照。二阶 $H_1$ 依次使用 30、20、10、8 Hz。修正后的 $H_2$ 依次使用 20、8、5、1、0.5、0.3 Hz，脚本检查每段实际生效的截止频率。`exp1` 和 `exp1-5hz` 复跑早期短流程，分别用真实的 1 Hz 和旧程序下限钳制后的 5 Hz。扫描的每个条件在起飞后改时间常数或分配器估计舵效，保持被控对象的舵效为 3。以 Gazebo 记录的模型加载时刻为原点，在 150–250 s 外扰区间统计三轴角速度误差二范数及四分位数。
 
-**Experiment 2。** 每种算法各用一次独立飞行，按原始日志的约 14 s 周期连续触发 100 次。设定值序列为当前航向、+45°、−45°、当前航向，每段 2 s。悬停高度 2.5 m、舵偏置 8°、分配限位 ±12°，$H_1$ 和 $H_2$ 均设为 10 Hz。关闭外部力矩。脚本保留完整的 400 次窗口，各条件使用相同的仿真种子和运行协议。
+**Experiment 2。** Fig. 17 每种算法各用一次独立飞行。按原 ULog 自动起飞、进入 Auto Hold，确认悬停后开启舵扰动，再切入 Position 模式。脚本发送中立摇杆输入，并在切换后再次确认悬停，然后触发 `USER_ADD_REF`。起飞沿用机体当时的航向。每隔约 14 s 触发一次，累计 100 次，设定值为当前航向、+45°、−45°、当前航向，每段 2 s。Position 模式下，方波在位置控制器算出姿态设定值后施加，沿用原日志的注入位置，两次之间保持基准航向。名义起飞高度 2.5 m、舵偏置 8°、分配限位 ±12°，$H_1$ 和 $H_2$ 均设为 10 Hz。关闭外部力矩。
+
+Fig. 14–16 用 `exp2-traces` 单独重跑。按 `12_02_42.ulg` 中的时序，在同一架次依次切换 INV、WLS、DIR、PCA，每次各触发一段方波。
+
+用 `--protocol exp2-offboard` 可重跑早期 Offboard 对照，日志位于该输出目录的 `exp2-offboard` 子目录。
 
 ### 论文与当前参数的对应关系
 
@@ -65,12 +72,12 @@ $$
 
 ```sh
 project=/path/to/PINDI
-bundle=build/pindi-sitl/paper-pindi-compare
+bundle=build/pindi-sitl/paper-pindi-posctl-compare
 pindi_inputs() {
   python3 Tools/simulation/pindi/prepare_pindi_matlab.py --repo "$PWD" \
     --project "$project" --output "$bundle" \
     --exp1 build/pindi-sitl/paper-exp1-historical-imu \
-    --exp2 build/pindi-sitl/paper-100-historical-imu --part "$1"
+    --exp2 build/pindi-sitl/paper-100-historical-posctl --part "$1"
 }
 pindi_inputs exp1
 pindi_inputs rms
@@ -80,7 +87,7 @@ pindi_inputs rms
 
 ```matlab
 addpath(fullfile(pwd, 'Tools', 'simulation', 'pindi'));
-bundle = fullfile(pwd, 'build', 'pindi-sitl', 'paper-pindi-compare');
+bundle = fullfile(pwd, 'build', 'pindi-sitl', 'paper-pindi-posctl-compare');
 materialize_legacy_inputs(bundle, 'exp1');
 materialize_legacy_inputs(bundle, 'rms');
 cd(fullfile(bundle, 'legacy_project'));
@@ -93,18 +100,41 @@ s = load(fullfile('results', 'rms_data.mat'));
 writematrix([s.group_ids s.all_rms_rates s.all_rms_att], fullfile('..', 'legacy_rms.csv'));
 ```
 
-在同一个 shell 会话运行 `pindi_inputs tracking`，然后回到已位于 `legacy_project` 的 MATLAB 会话。
+在同一个 shell 会话准备单架次输入，然后回到已位于 `legacy_project` 的 MATLAB 会话。
+
+```sh
+python3 Tools/simulation/pindi/prepare_pindi_matlab.py --repo "$PWD" \
+  --project "$project" --output "$bundle" \
+  --exp1 build/pindi-sitl/paper-exp1-historical-imu \
+  --exp2 build/pindi-sitl/paper-100-historical-posctl \
+  --part tracking --trace-run build/pindi-sitl/paper-fig16-historical-traces/exp2-traces
+```
 
 ```matlab
 materialize_legacy_inputs(fileparts(pwd), 'tracking');
 test5_2_2           % Fig. 14a、14b、15a、15b、16
 ```
 
-Fig. 17 沿用旧 MATLAB 脚本中实际相隔 10 s 的命令标记。当前 ULog 按方波触发时刻和 10 s 后的时间写入兼容标记。Fig. 14–16 保留旧脚本的 8 s 绘图窗口，每个算法选取其 Roll/Pitch RMS 合成量最接近中位数的试验，架次记录在 `representative_trials.csv`。短流程 Fig. 9–11 使用旧滤波器实际生效的 5 Hz，图内保留原稿的名义 1 Hz 标注。修正版使用实测的 1、0.5、0.3 Hz。Fig. 12 保留原图六个时间常数，额外三个工况可从 ULog 单独核查。
+Fig. 17 沿用旧 MATLAB 脚本中实际相隔 10 s 的命令标记。当前 ULog 按方波触发时刻和 10 s 后的时间写入兼容标记。Fig. 14–16 保留旧脚本的 8 s 绘图窗口，四段数据都来自同一架次，触发时刻在 `representative_trials.csv`。也可省略 `--trace-run`，从 100 次重复试验中按 Roll/Pitch 角速度 RMS 合成量和水平位置 RMS 两个百分位选取最接近中位数的样本。短流程 Fig. 9–11 使用旧滤波器实际生效的 5 Hz，图内保留原稿的名义 1 Hz 标注。修正版使用实测的 1、0.5、0.3 Hz。Fig. 12 保留原图六个时间常数，额外三个工况可从 ULog 单独核查。
 
-### 历史 IMU 与原版 MATLAB 结果
+### Position 模式复跑与 Fig. 16
 
-飞控 `5adf24f07c`。两项试验使用历史 IMU 和二阶 $H_1$。下表是 Fig. 17 口径下的 Roll / Pitch / Yaw 角速度 RMS 中位数，单位为 °/s。每列含四种分配器各 100 次。
+四组首次触发前 1.5 s 的水平速度峰值均低于 0.16 m/s，垂直速度峰值低于 0.02 m/s。核对 400 段原始 ULog，方波窗口均在 Position 模式，实际姿态设定值均出现相对基准的 +45°、−45° 平台。起飞参数和原 ULog 相同，均为 2.5 m。单架次复现的本地垂向位置约为 −2.5 m，论文图源日志约为 −2.94 m。
+
+| 算法 | 原图单架次 RMS（m） | 复跑单架次 RMS（m） | 原日志 100 次中位数（m） | 复跑 100 次中位数（m） |
+|---|---:|---:|---:|---:|
+| INV | 0.320 | 0.226 | 0.295 | 0.261 |
+| WLS | 0.272 | 0.211 | 0.301 | 0.296 |
+| DIR | 0.223 | 0.354 | 0.321 | 0.378 |
+| PCA（PINDI） | 0.223 | 0.170 | 0.266 | 0.257 |
+
+早期 Offboard 图按滚转和俯仰角速度选样。PINDI 第 40 次在绘图窗口开始时已经偏离位置设定点 0.484 m，该样本的水平 RMS 为 0.427 m，约在 100 次的第 94 百分位。该批的中位数为 0.271 m。原 ULog 触发前约为 91° 航向，早期 Offboard 固定为 0°。同一架次的复跑在 88°–92° 航向触发。
+
+Position 复跑中，Fig. 17 的 PINDI 滚转和俯仰角速度 RMS 中位数为 4.01 / 4.01 °/s，原图为 4.07 / 4.10 °/s。WLS 从早期 Offboard 的 16.08 / 14.35 回到 20.81 / 17.55 °/s，原图为 20.32 / 19.41 °/s。四组航向误差仍同量级。本批固件在提交前构建，日志版本字段指向修改前的 `7bb15d62b7`。
+
+### 早期 Offboard 对照的原版 MATLAB 结果
+
+飞控 `5adf24f07c`。Experiment 2 在 Offboard 模式运行。下表是 Fig. 17 口径下的 Roll / Pitch / Yaw 角速度 RMS 中位数，单位为 °/s。每列含四种分配器各 100 次。
 
 | 分配器 | 论文图 | 当前二阶 H₁，插件默认噪声 | 当前二阶 H₁，历史噪声 |
 |---|---:|---:|---:|

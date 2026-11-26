@@ -27,9 +27,11 @@ class Experiment:
         self.position = None
         self.heartbeat = None
         self.target = None
+        self.center_sticks = False
         self.params = {}
         self.last_heartbeat = 0
         self.last_setpoint = 0
+        self.last_sticks = 0
         self.last_command = 0
 
     def tick(self):
@@ -45,6 +47,9 @@ class Experiment:
                 POSITION_AND_YAW_MASK, *self.target[:3], 0, 0, 0, 0, 0, 0, self.target[3], 0,
             )
             self.last_setpoint = now
+        if self.center_sticks and self.system and now - self.last_sticks >= 0.025:
+            self.link.mav.manual_control_send(self.system, 0, 0, 500, 0, 0)
+            self.last_sticks = now
         msg = self.link.recv_match(blocking=True, timeout=0.04)
         if msg is None or msg.get_srcComponent() != 1:
             return
@@ -123,7 +128,7 @@ class Experiment:
         self.until(acknowledged, name, timeout=12)
         return self.params[name]
 
-    def takeoff(self, parameters):
+    def prepare(self, parameters):
         self.until(lambda: self.system != 0, "local SITL heartbeat", timeout=90)
         if self.param("SYS_AUTOSTART") != 22002 or self.armed():
             raise RuntimeError("Start with a disarmed DF4 Gazebo Classic SITL (SYS_AUTOSTART=22002)")
@@ -132,21 +137,49 @@ class Experiment:
         for name, value in parameters.items():
             self.param(name, value)
 
-        x, y, ground = self.position.x, self.position.y, self.position.z
-        self.target = (x, y, ground, 0)
-        self.wait(2)
-        self.mode(6)  # PX4 Offboard
-
-        def arm():
+    def arm(self):
+        def armed():
             if self.armed():
                 return True
             self.request(self.mav.MAV_CMD_COMPONENT_ARM_DISARM, 1)
             return False
 
-        self.until(arm, "arming")
+        self.until(armed, "arming")
+
+    def takeoff(self, parameters):
+        self.prepare(parameters)
+        x, y, ground = self.position.x, self.position.y, self.position.z
+        self.target = (x, y, ground, 0)
+        self.wait(2)
+        self.mode(6)  # PX4 Offboard
+
+        self.arm()
         self.target = (x, y, ground - 2.5, 0)
         self.until(lambda: abs(self.position.z - self.target[2]) < 0.25, "2.5 m takeoff")
         self.wait(5)
+
+    def takeoff_to_hold(self, parameters):
+        self.prepare(parameters | {"COM_RC_IN_MODE": 1})
+        self.center_sticks = True
+        self.mode(4, 2)  # PX4 Auto Takeoff, retaining the heading at liftoff.
+        self.arm()
+        # Navigator enters Auto Hold on reaching the takeoff target.
+        self.until(lambda: (self.heartbeat.custom_mode >> 16) == (4 | 3 << 8), "Auto Hold after takeoff")
+
+    def wait_for_hover(self):
+        settled_since = None
+
+        def settled():
+            nonlocal settled_since
+            position = self.position
+            if not (math.hypot(position.vx, position.vy) <= 0.22 and abs(position.vz) <= 0.20):
+                settled_since = None
+                return False
+            if settled_since is None:
+                settled_since = position.time_boot_ms
+            return position.time_boot_ms - settled_since >= 1500
+
+        self.until(settled, "steady hover")
 
     def land(self):
         self.param("USER_ADD_REF", 0)

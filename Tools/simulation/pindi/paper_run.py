@@ -19,6 +19,8 @@ from experiment2 import Experiment, METHODS, experiment_parameters
 REPO = Path(__file__).resolve().parents[3]
 CLASSIC = REPO / "Tools/simulation/gazebo-classic/sitl_gazebo-classic"
 STAGED_PROTOCOLS = ("exp1", "exp1-5hz", "exp1-corrected")
+TRACKING_PROTOCOLS = ("exp2", "exp2-offboard")
+TRACE_PROTOCOL = "exp2-traces"
 CORRECTED_STAGE_CHANGES = (
     (38.30, "USER_PINDI_FB", 1),
     (51.44, "IMU_DGYRO_CUTOFF", 20.0),
@@ -125,6 +127,28 @@ def paper_parameters(method, exp1=False, tau=0.03, kc=3, h1_scale=None):
     return params
 
 
+def run_tracking_traces(flight):
+    # Relative to the first USER_ADD_REF trigger in the paper's 12_02_42 ULog.
+    changes = (
+        (11.036, "USER_ADD_REF", 0),
+        (14.576, "CA_METHOD", METHODS["WLS"]),
+        (18.652, "USER_ADD_REF", 1),
+        (29.228, "USER_ADD_REF", 0),
+        (32.104, "CA_METHOD", METHODS["DIR"]),
+        (35.396, "USER_ADD_REF", 1),
+        (47.672, "USER_ADD_REF", 0),
+        (50.780, "CA_METHOD", METHODS["PCA"]),
+        (55.072, "USER_ADD_REF", 1),
+        (68.236, "USER_ADD_REF", 0),
+        (71.192, "USER_ADD_DIST", 0),
+    )
+    flight.param("USER_ADD_REF", 1)
+    start = flight.position.time_boot_ms / 1000.0
+    for offset, key, value in changes:
+        flight.hold_until(start + offset)
+        flight.param(key, value)
+
+
 def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weights, h1_scale):
     match = protocol.split("=")
     is_sweep = len(match) == 2
@@ -132,7 +156,8 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
     tau = float(match[1]) if match[0] == "tau" else 0.03
     kc = float(match[1]) if match[0] == "kc" else 3
     params = paper_parameters(method, exp1=is_staged, h1_scale=h1_scale)
-    if method == "WLS" and not current_wls_weights:
+    single_flight = protocol == TRACE_PROTOCOL
+    if (method == "WLS" or single_flight) and not current_wls_weights:
         vane_range = math.radians(20)
         roll_pitch_wrench = math.sqrt(2) * 3 * 0.167 * vane_range
         yaw_wrench = 4 * 3 * 0.069 * vane_range
@@ -142,14 +167,19 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
                        "CA_WLS_P_W": roll_pitch_wrench / 0.01153,
                        "CA_WLS_Y_W": yaw_wrench / 0.00487,
                        "CA_WLS_U_W": vane_range})
-    if protocol == "exp2":
-        params["USER_TEST_NUM"] = count
-    # Configure the four-stage flight in rcS, before simulation time advances.
-    # Its external disturbance must start after takeoff and initial settling.
-    flight.takeoff({} if is_staged else params)
+    tracking = protocol in TRACKING_PROTOCOLS or single_flight
+    position_tracking = tracking and protocol != "exp2-offboard"
+    if tracking:
+        params["USER_TEST_NUM"] = 1 if single_flight else count
     try:
+        # The staged protocols set their parameters in rcS before the
+        # simulation clock advances toward the external-disturbance start.
+        if position_tracking:
+            flight.takeoff_to_hold(params)
+        else:
+            flight.takeoff({} if is_staged else params)
         origin = 0
-        if protocol != "exp2":
+        if not tracking:
             flight.mode(4, 3)  # PX4 Auto Hold, as in the archived Experiment 1 ULogs.
             flight.target = None
             match_time = re.search(r"PINDI preset enabled.*\(world time ([\d.]+) s\)", gazebo_log.read_text())
@@ -157,9 +187,18 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
                 raise RuntimeError("missing external disturbance activation and model-load time")
             origin = float(match_time[1])
 
-        if protocol == "exp2":
+        if tracking:
+            if position_tracking:
+                flight.wait_for_hover()
             flight.param("USER_ADD_DIST", 1)
-            flight.wait(8)
+            flight.wait(6 if single_flight else 8)
+            if position_tracking:
+                flight.wait_for_hover()
+                flight.mode(3)  # PX4 Position, matching the archived yaw-wave log.
+                flight.wait_for_hover()
+            if single_flight:
+                run_tracking_traces(flight)
+                return
             flight.param("USER_ADD_REF", 1)
             start_ms = flight.position.time_boot_ms
             flight.until(lambda: not flight.armed() or flight.position.time_boot_ms - start_ms > (14 * count) * 1000,
@@ -196,7 +235,7 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
                 flight.param(param, value)
             flight.hold_until(origin + end_time)
     finally:
-        if flight.armed():
+        if flight.heartbeat is not None and flight.armed():
             flight.land()
 
 
@@ -211,7 +250,7 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed, o
     env = os.environ.copy()
     env.update({
         "PX4_SIM_MODEL": "gazebo-classic_ductedfan4",
-        "PX4_PINDI_EXTERNAL_DIST": "0" if protocol == "exp2" else "1",
+        "PX4_PINDI_EXTERNAL_DIST": "0" if protocol in (*TRACKING_PROTOCOLS, TRACE_PROTOCOL) else "1",
         "PX4_SIM_SPEED_FACTOR": str(speed),
         "GAZEBO_MASTER_URI": f"http://127.0.0.1:{11460 + instance}",
         "GAZEBO_IP": "127.0.0.1", "GAZEBO_MODEL_DATABASE_URI": "",
@@ -299,7 +338,7 @@ def main():
     parser.add_argument("--build", type=Path, default=REPO / "build/px4_sitl_default")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     parser.add_argument("--protocol", nargs="+", default=["exp2"],
-                        help="exp2, exp1, exp1-5hz, exp1-corrected, tau=SECONDS or kc=VALUE")
+                        help="exp2, exp2-traces, exp2-offboard, exp1, exp1-5hz, exp1-corrected, tau=SECONDS or kc=VALUE")
     parser.add_argument("--count", type=int, default=100, choices=range(1, 101), metavar="1..100")
     parser.add_argument("--speed", type=int, default=6)
     parser.add_argument("--jobs", type=int, default=4, choices=range(1, 9))
@@ -316,8 +355,10 @@ def main():
     args = parser.parse_args()
     if args.h1_scale is not None and (not math.isfinite(args.h1_scale) or args.h1_scale <= 0):
         parser.error("--h1-scale must be positive and finite")
-    cases = [(protocol, method) for protocol in args.protocol
-             for method in (args.methods if protocol == "exp2" else ("PCA",))]
+    cases = []
+    for protocol in args.protocol:
+        methods = args.methods if protocol in TRACKING_PROTOCOLS else ("INV" if protocol == TRACE_PROTOCOL else "PCA",)
+        cases.extend((protocol, method) for method in methods)
     if not 0 <= args.first_instance < args.first_instance + min(args.jobs, len(cases)) <= 10:
         parser.error("use PX4 instance numbers from 0 through 9")
     output = args.output.resolve()
@@ -327,8 +368,12 @@ def main():
         with ThreadPoolExecutor() as pool:
             jobs = {}
             for index, (protocol, method) in enumerate(cases[offset:offset + args.jobs]):
-                name = method if protocol == "exp2" else protocol
-                jobs[name] = pool.submit(run_case, output / name, args.build.resolve(),
+                case = output / (method if protocol in TRACKING_PROTOCOLS else protocol)
+                if protocol == "exp2-offboard":
+                    case = output / protocol / method
+                    case.parent.mkdir(exist_ok=True)
+                name = case.relative_to(output).as_posix()
+                jobs[name] = pool.submit(run_case, case, args.build.resolve(),
                                          args.first_instance + index, protocol, method, args.count,
                                          args.speed, args.seed, args.original_imu, args.current_wls_weights, args.h1_scale)
             for name, job in jobs.items():

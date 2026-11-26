@@ -2,6 +2,7 @@
 """Convert current DF4 ULogs to the input tables of the original PINDI scripts."""
 
 import argparse
+import csv
 from pathlib import Path
 import shutil
 import sys
@@ -120,20 +121,31 @@ def sweep_logs(output, run):
             save_tables(output, f"{directory}/{index:02}_{value}", data)
 
 
-def representative_log(output, run, rms):
-    points = np.loadtxt(rms, delimiter=",", ndmin=2)
+def position_tracking_rms(log, starts):
+    xy = ("x", "y")
+    actual = pf.series(log, "vehicle_local_position", xy)
+    target = pf.series(log, "vehicle_local_position_setpoint", xy)
+    rms = []
+    for start in starts:
+        grid = start + 1e6 + T[:-1]
+        error = pf.interpolate(*actual, grid) - pf.interpolate(*target, grid)
+        rms.append(np.sqrt(np.mean(np.sum(error**2, axis=1))))
+    return np.asarray(rms)
+
+
+def percentile_ranks(samples):
+    order = np.argsort(samples, kind="stable")
+    ranks = np.empty(len(samples))
+    ranks[order] = (np.arange(len(samples)) + 0.5) / len(samples)
+    return ranks
+
+
+def tracking_tables(output, trials):
     flags = np.zeros(12, dtype=float)
-    pieces, selected = {}, []
-    for index, method in enumerate(pf.METHODS):
-        rows = points[points[:, 0] == index + 1]
-        assert len(rows) == 100, method
-        scores = np.linalg.norm(rows[:, 1:3], axis=1)
-        representative = np.argmin(np.abs(scores - np.median(scores)))
-        log = pf.flight_log(run / method)
-        starts = pf.starts(log, False)
-        actual = float(starts[representative]) + 1e6
-        event = (10 + 12 * index) * 1e6
-        shift = event + 1e6 - actual
+    pieces = {}
+    for index, (log, start, event) in enumerate(trials):
+        actual = float(start) + 1e6
+        shift = float(event) - start
         grid = actual + T
         window = actual - 0.2e6, actual + 8.2e6
         data = rate_and_attitude(log, window, shift)
@@ -143,16 +155,58 @@ def representative_log(output, run, rms):
         data["allocation_value_0"] = payload(grid + shift, zip((*pf.fields("error", 3), *pf.fields("u", 4)),
             np.column_stack((s[2], np.deg2rad(s[3]))).T), 15, (2, 3, 4, 11, 12, 13, 14))
         flags[3 * index + 2] = event
-        selected.append((method, int(representative) + 1, starts[representative]))
         for key, (values, headers) in data.items():
             pieces.setdefault(key, ([], headers))[0].append(values)
     data = {name: (np.vstack(parts), headers) for name, (parts, headers) in pieces.items()}
     data["parameter_update_0"] = payload(flags, (), 1, ())
     save_tables(output, "12_02_42", data)
-    with (output / "representative_trials.csv").open("w") as f:
-        f.write("method,trial,wave_start_us\n")
-        for method, number, timestamp in selected:
-            f.write(f"{method},{number},{timestamp}\n")
+
+
+def record_tracking_windows(output, rows):
+    with (output / "representative_trials.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("method", "trial", "wave_start_us", "rate_rms_percentile", "xy_rms_percentile", "xy_rms_m", "source"))
+        writer.writerows(rows)
+
+
+def representative_log(output, run, rms):
+    points = np.loadtxt(rms, delimiter=",", ndmin=2)
+    trials, selected = [], []
+    for index, method in enumerate(pf.METHODS):
+        rows = points[points[:, 0] == index + 1]
+        assert len(rows) == 100, method
+        log = pf.flight_log(run / method)
+        starts = pf.starts(log, False)
+        assert len(starts) == len(rows), method
+        rate_rms = np.linalg.norm(rows[:, 1:3], axis=1)
+        xy_rms = position_tracking_rms(log, starts)
+        rate_rank = percentile_ranks(rate_rms)
+        xy_rank = percentile_ranks(xy_rms)
+        # Use one representative per method across Figures 14–16. A typical
+        # angular response can have an atypical position error at the trigger.
+        representative = np.argmin((rate_rank - .5)**2 + (xy_rank - .5)**2)
+        start = starts[representative]
+        trials.append((log, start, (10 + 12 * index) * 1e6))
+        selected.append((method, int(representative) + 1, start, round(100 * rate_rank[representative], 1),
+                         round(100 * xy_rank[representative], 1), xy_rms[representative], "repeated"))
+    tracking_tables(output, trials)
+    record_tracking_windows(output, selected)
+
+
+def single_flight_tracking_log(output, run):
+    log = pf.flight_log(run)
+    starts = pf.starts(log, False)
+    if len(starts) != len(pf.METHODS):
+        raise ValueError(f"Expected four complete waves, found {len(starts)}")
+    status = log.get_dataset("control_allocator_status", 1).data
+    for method, start in zip(pf.METHODS, starts):
+        window = (status["timestamp"] >= start + 1e6) & (status["timestamp"] < start + 9e6)
+        if not np.any(window) or not np.all(status["allocation_method"][window] == pf.METHODS[method]):
+            raise ValueError(f"{method}: allocator did not match the single-flight sequence")
+    tracking_tables(output, [(log, start, start) for start in starts])
+    xy_rms = position_tracking_rms(log, starts)
+    record_tracking_windows(output, [(method, i, start, "", "", xy, "single-flight")
+                                     for i, (method, start, xy) in enumerate(zip(pf.METHODS, starts, xy_rms), 1)])
 
 
 if __name__ == "__main__":
@@ -161,6 +215,7 @@ if __name__ == "__main__":
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--exp1", type=Path, required=True)
     parser.add_argument("--exp2", type=Path, required=True)
+    parser.add_argument("--trace-run", type=Path, help="Single-flight exp2-traces run for Figures 14–16")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--part", choices=("exp1", "rms", "tracking"), required=True)
     args = parser.parse_args()
@@ -179,5 +234,7 @@ if __name__ == "__main__":
         stage_log(args.output, args.exp1 / "exp1-5hz", "01_43_51", corrected=False)
         stage_log(args.output, args.exp1 / "exp1-corrected", "07_12_00", corrected=True)
         sweep_logs(args.output, args.exp1)
+    elif args.trace_run is not None:
+        single_flight_tracking_log(args.output, args.trace_run)
     else:
         representative_log(args.output, args.exp2, args.output / "legacy_rms.csv")
