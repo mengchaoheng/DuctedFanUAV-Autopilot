@@ -460,7 +460,8 @@ PositionControlStates MulticopterPositionControl::set_vehicle_states(const vehic
 float MulticopterPositionControl::updatePindiYawReference(const vehicle_local_position_s &position)
 {
 #if defined(__PX4_POSIX)
-	const bool requested = _param_sys_autostart.get() == 22002 && _param_user_add_ref.get();
+	const int32_t airframe = _param_sys_autostart.get();
+	const bool requested = (airframe == 22002 || airframe == 22018) && _param_user_add_ref.get();
 	const bool rising_edge = requested && !_pindi_yaw_requested;
 	_pindi_yaw_requested = requested;
 	const uint8_t mode = _vehicle_status.nav_state;

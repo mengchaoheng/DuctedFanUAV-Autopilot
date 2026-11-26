@@ -111,7 +111,7 @@ parameters:
     USER_PINDI_H1:
       description:
         short: Use the paper H1 angular acceleration filter in DF4 SITL
-        long: Select the two-pole Butterworth filter with IMU_DGYRO_CUTOFF on the DF4 Gazebo Classic airframe.
+        long: Select the two-pole Butterworth filter with IMU_DGYRO_CUTOFF on the DF4 Classic and SIH SITL airframes.
       type: boolean
       default: 0
     IMU_DGYRO_CUTOFF:

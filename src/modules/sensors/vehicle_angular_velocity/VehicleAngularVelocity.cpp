@@ -443,7 +443,8 @@ void VehicleAngularVelocity::ParametersUpdate(bool force)
 		// gyro derivative low pass cutoff changed
 		float acceleration_cutoff = _lp_filter_acceleration[0].getCutoffFreq();
 #if defined(__PX4_POSIX)
-		const bool pindi_h1 = _param_sys_autostart.get() == 22002 && _param_user_pindi_h1.get();
+		const int32_t airframe = _param_sys_autostart.get();
+		const bool pindi_h1 = (airframe == 22002 || airframe == 22018) && _param_user_pindi_h1.get();
 		_reset_filters |= pindi_h1 != _pindi_h1_enabled;
 		_pindi_h1_enabled = pindi_h1;
 

@@ -4,7 +4,7 @@ parameters:
   definitions:
     USER_ADD_REF:
       description:
-        short: Trigger the DF4 Gazebo Classic PINDI heading square wave
+        short: Trigger the DF4 PINDI SITL heading square wave
         long: Set to one in airborne position control for one run. Set to zero to cancel or re-arm the trigger.
       type: boolean
       default: 0

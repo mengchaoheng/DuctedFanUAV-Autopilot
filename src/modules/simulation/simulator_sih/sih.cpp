@@ -79,6 +79,21 @@ void Sih::run()
 					    static_cast<int32_t>(VehicleType::First),
 					    static_cast<int32_t>(VehicleType::Last)));
 
+#if defined(__PX4_POSIX)
+	if (_vehicle == VehicleType::DuctedFan && _sih_df_pindi.get() > 0) {
+		_df_pindi_profile = _sih_df_pindi.get();
+		_q = Quatf{Eulerf{0.f, 0.f, M_PI_2_F}};
+
+		if (const char *seed = getenv("PX4_SIM_SEED")) {
+			srand(strtoul(seed, nullptr, 10));
+		}
+
+		if (_df_pindi_profile == 1) {
+			_pindi_gyro_bias = noiseGauss3f(0.0087f, 0.0087f, 0.0087f);
+			_pindi_accel_bias = noiseGauss3f(0.196f, 0.196f, 0.196f);
+		}
+	}
+#endif
 	parameters_updated();
 
 	const hrt_abstime task_start = hrt_absolute_time();
@@ -221,7 +236,7 @@ void Sih::sensor_step()
 
 	equations_of_motion(dt);
 
-	reconstruct_sensors_signals(now);
+	reconstruct_sensors_signals(now, dt);
 
 	if ((_vehicle == VehicleType::FixedWing
 	     || _vehicle == VehicleType::TailsitterVTOL
@@ -378,7 +393,17 @@ void Sih::read_motors(const float dt)
 				tau = _sih_sv_tau.get();
 			}
 
-			_u[i] = sih_classic::lag(_u[i], _u_command[i], dt, tau);
+			float command = _u_command[i];
+
+			if (_df_pindi_profile > 0) {
+				// In the Classic lockstep logs, commands precede the rigid-body
+				// update they drive by two 250 Hz steps. Keep the same delay here.
+				command = _pindi_command_delay[0][i];
+				_pindi_command_delay[0][i] = _pindi_command_delay[1][i];
+				_pindi_command_delay[1][i] = _u_command[i];
+			}
+
+			_u[i] = sih_classic::lag(_u[i], command, dt, tau);
 		}
 
 		publish_esc_status();
@@ -478,7 +503,10 @@ void Sih::generate_force_and_torques(const float dt)
 	    || _vehicle == VehicleType::DuctedFanTailsitter) {
 		sih_classic::Wrench wrench;
 
-		if (_vehicle == VehicleType::DuctedFan) {
+		if (_df_pindi_profile > 0) {
+			wrench = sih_classic::pindi_df(_u, _T_MAX, _sih_df_rad.get(), _sih_df_arm.get(), _sih_df_ang.get());
+
+		} else if (_vehicle == VehicleType::DuctedFan) {
 			wrench = sih_classic::simple_df(_v_B, _u, false, _T_MAX, _sih_df_wash.get(), _sih_df_kv.get(),
 				_sih_df_rad.get(), _sih_df_arm.get(), _sih_df_ang.get(),
 				_sih_w_lift.get(), _sih_w_drag.get(), _sih_w_ctrl.get(), _w_B);
@@ -715,6 +743,10 @@ void Sih::update_disturbance(hrt_abstime now)
 
 	if (enabled && !_dist_enabled) {
 		_dist_enable_time = now;
+
+		if (_df_pindi_profile > 0) {
+			PX4_INFO("PINDI disturbance clock starts at %.6f s", static_cast<double>(now) * 1e-6);
+		}
 	}
 
 	_dist_enabled = enabled;
@@ -847,7 +879,17 @@ void Sih::ecefToNed()
 	_q.normalize();
 }
 
-void Sih::reconstruct_sensors_signals(const hrt_abstime &time_now_us)
+Vector3f Sih::pindi_imu_noise(Vector3f &bias, float dt, float density, float walk, float correlation)
+{
+	// Same discrete Gauss-Markov bias and integrating sensor noise as Classic.
+	const float phi = expf(-dt / correlation);
+	const float bias_std = walk * sqrtf(-0.5f * correlation * expm1f(-2.f * dt / correlation));
+	const float white_std = density / sqrtf(dt);
+	bias = phi * bias + noiseGauss3f(bias_std, bias_std, bias_std);
+	return bias + noiseGauss3f(white_std, white_std, white_std);
+}
+
+void Sih::reconstruct_sensors_signals(hrt_abstime time_now_us, float dt)
 {
 	// The sensor signals reconstruction and noise levels are from [1]
 	// [1] Bulka, Eitan, and Meyer Nahon. "Autonomous fixed-wing aerobatics: from theory to flight."
@@ -855,8 +897,17 @@ void Sih::reconstruct_sensors_signals(const hrt_abstime &time_now_us)
 
 	// IMU
 	const Dcmf R_E2B(_q_E.inversed());
-	const Vector3f accel_noise = noiseGauss3f(_sih_acc_xy.get(), _sih_acc_xy.get(), _sih_acc_z.get());
-	const Vector3f gyro_noise = noiseGauss3f(_sih_gyro_xy.get(), _sih_gyro_xy.get(), _sih_gyro_z.get());
+	Vector3f accel_noise;
+	Vector3f gyro_noise;
+
+	if (_df_pindi_profile == 1 && dt > 0.f) {
+		gyro_noise = pindi_imu_noise(_pindi_gyro_bias, dt, 0.004f, 3.8785e-4f, 1000.f);
+		accel_noise = pindi_imu_noise(_pindi_accel_bias, dt, 0.00186f, 0.006f, 300.f);
+
+	} else {
+		accel_noise = noiseGauss3f(_sih_acc_xy.get(), _sih_acc_xy.get(), _sih_acc_z.get());
+		gyro_noise = noiseGauss3f(_sih_gyro_xy.get(), _sih_gyro_xy.get(), _sih_gyro_z.get());
+	}
 
 	Vector3f specific_force_B = R_E2B * _specific_force_E;
 	Vector3f accel = specific_force_B + accel_noise;

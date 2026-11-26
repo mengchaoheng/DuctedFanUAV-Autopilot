@@ -4,7 +4,6 @@
 import argparse
 import csv
 from pathlib import Path
-import re
 
 import matplotlib
 matplotlib.use("Agg")
@@ -12,7 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from pyulog import ULog
 
-from experiment2 import METHODS, START, DONE
+from experiment2 import METHODS, START, DONE, disturbance_origin
 
 
 AXES = ("Roll", "Pitch", "Yaw")
@@ -235,10 +234,7 @@ def flight_log(directory):
 
 
 def model_load_time(directory):
-    match = re.search(r"PINDI preset enabled.*\(world time ([\d.]+) s\)", (directory / "gazebo.log").read_text())
-    if not match:
-        raise ValueError(f"{directory}: Gazebo did not report the model-load time")
-    return float(match[1])
+    return disturbance_origin(directory)
 
 
 def plot_exp1(run, archive, output):

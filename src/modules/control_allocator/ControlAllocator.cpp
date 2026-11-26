@@ -1083,7 +1083,8 @@ float
 ControlAllocator::pindiVaneBias() const
 {
 #if defined(__PX4_POSIX)
-	if (_param_sys_autostart.get() == 22002 && _param_ca_airframe.get() == 16 && _param_user_add_dist.get()) {
+	const int32_t airframe = _param_sys_autostart.get();
+	if ((airframe == 22002 || airframe == 22018) && _param_ca_airframe.get() == 16 && _param_user_add_dist.get()) {
 		return math::constrain(_param_user_dist_mag.get() / math::radians(20.f), 0.f, 0.5f);
 	}
 #endif
@@ -1094,7 +1095,8 @@ bool
 ControlAllocator::pindiVaneModelEnabled() const
 {
 #if defined(__PX4_POSIX)
-	return _param_sys_autostart.get() == 22002 && _num_control_allocation == 2
+	const int32_t airframe = _param_sys_autostart.get();
+	return (airframe == 22002 || airframe == 22018) && _num_control_allocation == 2
 	       && _param_ca_airframe.get() == 16 && _num_actuators[1] == 4 && _param_user_pindi_tau.get() >= 0.f;
 #else
 	return false;

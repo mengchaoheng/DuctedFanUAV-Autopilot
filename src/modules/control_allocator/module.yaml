@@ -10,7 +10,7 @@ parameters:
       definitions:
         USER_ADD_DIST:
             description:
-                short: Enable the DF4 Gazebo Classic PINDI vane disturbance
+                short: Enable the DF4 PINDI SITL vane disturbance
                 long: Reserves allocation authority and injects a fixed bias downstream of INDI feedback.
             type: boolean
             default: 0
@@ -25,7 +25,7 @@ parameters:
             default: 0.13962634
         USER_PINDI_TAU:
             description:
-                short: DF4 Classic PINDI experiment vane time constant
+                short: DF4 PINDI SITL experiment vane time constant
                 long: A negative value selects the native actuator path. A nonnegative value enables the simulated first-order vane and feeds the clean vane state to INDI.
             type: float
             unit: s

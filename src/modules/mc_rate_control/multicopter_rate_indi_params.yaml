@@ -4,7 +4,7 @@ parameters:
   definitions:
     USER_PINDI_FB:
       description:
-        short: PINDI Experiment 1 trim feedback mode for DF4 Classic
+        short: PINDI Experiment 1 trim feedback mode for DF4 SITL
       type: enum
       values:
         0: Rate error term only

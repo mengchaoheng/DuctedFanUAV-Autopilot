@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fly the PINDI DF4 Classic SITL sweep, or analyze its ULog."""
+"""Fly the PINDI DF4 SITL sweep, or analyze its ULog."""
 
 import argparse
 import csv
 import math
 from pathlib import Path
+import re
 import struct
 import sys
 import time
@@ -15,14 +16,27 @@ START = "PINDI yaw square started"
 DONE = "PINDI yaw square done"
 # Keep position and yaw. Ignore velocity, acceleration and yaw rate.
 POSITION_AND_YAW_MASK = 0x9F8
+DF4_AIRFRAMES = {"classic": 22002, "sih": 22018}
+
+
+def disturbance_origin(directory):
+    for name, pattern in (
+        ("gazebo.log", r"PINDI preset enabled.*\(world time ([\d.]+) s\)"),
+        ("px4.log", r"PINDI disturbance clock starts at ([\d.]+) s"),
+    ):
+        path = directory / name
+        if path.is_file() and (match := re.search(pattern, path.read_text())):
+            return float(match[1])
+    raise ValueError(f"{directory}: simulator did not report the PINDI disturbance clock")
 
 
 class Experiment:
-    def __init__(self, port=14540):
+    def __init__(self, port=14540, simulator="classic"):
         from pymavlink import mavutil
 
         self.link = mavutil.mavlink_connection(f"udpin:127.0.0.1:{port}", source_system=245)
         self.mav = mavutil.mavlink
+        self.airframe = DF4_AIRFRAMES[simulator]
         self.system = 0
         self.position = None
         self.heartbeat = None
@@ -130,8 +144,8 @@ class Experiment:
 
     def prepare(self, parameters):
         self.until(lambda: self.system != 0, "local SITL heartbeat", timeout=90)
-        if self.param("SYS_AUTOSTART") != 22002 or self.armed():
-            raise RuntimeError("Start with a disarmed DF4 Gazebo Classic SITL (SYS_AUTOSTART=22002)")
+        if self.param("SYS_AUTOSTART") != self.airframe or self.armed():
+            raise RuntimeError(f"Start with a disarmed DF4 SITL (SYS_AUTOSTART={self.airframe})")
         self.command(self.mav.MAV_CMD_SET_MESSAGE_INTERVAL, self.mav.MAVLINK_MSG_ID_LOCAL_POSITION_NED, 50_000)
         self.until(lambda: self.position is not None, "local position")
         for name, value in parameters.items():
@@ -279,12 +293,13 @@ def analyze(path, methods):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ulog", type=Path, help="Analyze an existing ULog instead of running the experiment")
+    parser.add_argument("--simulator", choices=DF4_AIRFRAMES, default="classic")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     args = parser.parse_args()
     if args.ulog:
         analyze(args.ulog, args.methods)
     else:
-        Experiment().fly(args.methods)
+        Experiment(simulator=args.simulator).fly(args.methods)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,25 @@
 
 namespace sih_classic
 {
+inline Wrench pindi_df(const float *commands, float thrust_max, float radius, float arm, float angle_max)
+{
+	Wrench result;
+	const float motor = math::constrain(commands[0], 0.f, 1.f);
+	result.force(2) = -thrust_max * motor * motor;
+
+	for (int vane = 0; vane < 4; ++vane) {
+		const Vector3f radial = vane_radial(vane, 4);
+		const Vector3f cp = radius * radial + Vector3f(0.f, 0.f, arm);
+		// Classic's signed joints give the tangential FRD force 3 N/rad * delta.
+		const float angle = angle_max * math::constrain(commands[vane + 1], -1.f, 1.f);
+		const Vector3f force = 3.f * angle * Vector3f(-radial(1), radial(0), 0.f);
+		result.force += force;
+		result.moment += cp.cross(force);
+	}
+
+	return result;
+}
+
 // Equivalent whole-wing model in body FRD (forward-flight X = body -Z).
 // One shared static lift/drag curve plus its aerodynamic rate derivatives.
 // Derivatives are computed analytically from the same curves, not fitted knobs.

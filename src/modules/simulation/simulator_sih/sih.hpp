@@ -192,7 +192,8 @@ private:
 	void equations_of_motion(const float dt);
 
 	// reconstruct the noisy sensor signals
-	void reconstruct_sensors_signals(const hrt_abstime &time_now_us);
+	void reconstruct_sensors_signals(hrt_abstime now, float dt);
+	static matrix::Vector3f pindi_imu_noise(matrix::Vector3f &bias, float dt, float density, float walk, float correlation);
 	void send_airspeed(const hrt_abstime &time_now_us);
 	void send_dist_snsr(const hrt_abstime &time_now_us);
 	void send_ranging_beacon(const hrt_abstime &time_now_us);
@@ -234,6 +235,9 @@ private:
 	hrt_abstime _dist_enable_time{0};
 	bool _dist_enabled{false};
 	bool _dist_active{false};
+	int32_t _df_pindi_profile{0};
+	matrix::Vector3f _pindi_gyro_bias{};
+	matrix::Vector3f _pindi_accel_bias{};
 	matrix::Vector3f _Mt_B{}; // thruster moments [Nm]
 	matrix::Vector3f _Ma_B{}; // aerodynamic moments [Nm]
 	matrix::Vector3f _w_B{};  // body rates in body frame [rad/s]
@@ -261,6 +265,7 @@ private:
 	matrix::Vector3f _lpos{};  // position in a local tangent-plane frame [m]
 
 	float _u_command[NUM_ACTUATORS_MAX] {}; // held actuator commands
+	float _pindi_command_delay[2][NUM_ACTUATORS_MAX] {};
 	float _u[NUM_ACTUATORS_MAX] {}; // thruster signals
 	matrix::Vector3f _quad_moment_arm[4] {}; // [-SIH_Ri_Y, SIH_Ri_X, 0] in meters
 	float       _T[NUM_DYN_THRUSTER] {};         // thruster forces (N)
@@ -383,6 +388,7 @@ private:
 		(ParamInt<px4::params::BAT1_SOURCE>) _bat1_source,
 		(ParamInt<px4::params::SIH_VEHICLE_TYPE>) _sih_vtype,
 		(ParamInt<px4::params::SIH_DIST_EN>) _sih_dist_en,
+		(ParamInt<px4::params::SIH_DF_PINDI>) _sih_df_pindi,
 		(ParamFloat<px4::params::SIH_DIST_START>) _sih_dist_start,
 		(ParamFloat<px4::params::SIH_DIST_DUR>) _sih_dist_dur,
 		(ParamFloat<px4::params::SIH_DF_BX>) _sih_df_bx,

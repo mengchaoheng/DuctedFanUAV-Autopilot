@@ -1,6 +1,6 @@
 # PINDI DF4 SITL 复现
 
-本分支用 DF4 Gazebo Classic SITL 复现论文的外扰悬停与舵扰动航向跟踪试验。历史 Experiment 2 的 PX4 提交是 `7f5cdc650d`，Gazebo Classic 提交是 `3230eee0c2`。论文配置对齐恒定舵效、执行器动态和 INDI 反馈，使用当前分支的外环与控制分配实现。
+本分支用 DF4 Gazebo Classic 或 SIH SITL 复现论文的外扰悬停与舵扰动航向跟踪试验。历史 Experiment 2 的 PX4 提交是 `7f5cdc650d`，Gazebo Classic 提交是 `3230eee0c2`。论文配置对齐恒定舵效、执行器动态和 INDI 反馈，使用当前分支的外环与控制分配实现。
 
 ## 论文定量复现
 
@@ -34,6 +34,41 @@ python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-exp1-historic
 Fig. 14–16 用 `exp2-traces` 单独重跑。按 `12_02_42.ulg` 中的时序，在同一架次依次切换 INV、WLS、DIR、PCA，每次各触发一段方波。
 
 用 `--protocol exp2-offboard` 可重跑早期 Offboard 对照，日志位于该输出目录的 `exp2-offboard` 子目录。
+
+### DF4 SIH 后端
+
+在已有 SITL 构建中可执行 `cmake --build build/px4_sitl_default --target px4`，新构建可用 `make px4_sitl`。SIH 试验由 PX4 进程直接启动。
+
+```sh
+python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/sih-paper-final-100 \
+  --simulator sih --count 100 --jobs 4 --speed 8
+
+python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/sih-paper-final-exp1 \
+  --simulator sih --protocol exp1-corrected exp1 exp1-5hz exp2-traces \
+  tau=0.008 tau=0.01 tau=0.03 tau=0.05 tau=0.07 tau=0.08 tau=0.09 tau=0.10 tau=0.11 \
+  kc=1 kc=2 kc=3 kc=4 kc=5 kc=6 --jobs 4 --speed 6
+```
+
+如果本机的 SIH 进程未能启动日志器或 MAVLink，启动器会保留 `.startup-failed` 日志并用空工作目录重试一次。
+
+启动器显式选择 `SIH_DF_PINDI=1`，配置 250 Hz、1.372 kg、53.7824 N 最大推力和 0.167 / 0.069 m 力臂，启用 Classic 的恒定舵效 $F_i=3\delta_i$ 与历史 IMU 白噪声及偏置随机过程。SIH 的原生舵机惯性设为零，四舵动态由 PX4 分配器实现，标称 30 ms。SIH 物理端同时补齐从 Classic 命令和真实角速度日志测得的两步（8 ms）执行通道时延。两套时延分别对应舵机响应与仿真接口。论文配置关闭 SIH 的测距输出，对齐 Classic 的高度保持输入。常规 SIH 配置的 `SIH_DF_PINDI` 默认为 0。
+
+两套后端复用四算法、WLS 等价权重、二阶 $H_1$、$H_2$ 滤波和 Position 模式方波。Experiment 1 使用 SIH 已有的外扰窗口，机体系 FRD 滚转和俯仰力矩幅值分别为 +0.1 和 −0.1 N·m，对应 Classic 的 FLU 输入，频率分别为 0.2 Hz 和 0.4 Hz。阶段试验在启动后 30 s 施加 150 s，扫描试验在 150 s 施加 100 s。Experiment 2 关闭外部力矩，舵偏置由分配器注入。使用 `--native-imu` 可在相同 SIH 被控对象上对比 SIH 默认 IMU。
+
+可沿用下文的原版 MATLAB 流程，设置 `--exp1` 和 `--exp2` 为上面的 SIH 输出目录，设置 `--trace-run build/pindi-sitl/sih-paper-final-exp1/exp2-traces`，并给 `--output` 单设 SIH 图版目录。
+
+修正低通试验中，SIH 的 $H_2$ 旁路阶段重现了约 5.67 Hz 的航向振荡。$H_1$ 降到 8 Hz 后 6 秒内，Classic 的航向角速度误差 RMS 是 30.86 °/s，最终 SIH 为 34.87 °/s。使用测距的早期 SIH 对照从补齐时延前的 4.30 °/s 升到补齐后的 32.17 °/s。$H_2$ 从 8 Hz 降至 1 Hz 时，最终 SIH 的滚转和俯仰误差从 4.59 / 6.98 升至 10.40 / 22.59 °/s，Classic 为 4.47 / 6.92 至 10.33 / 22.45 °/s。执行器时间常数的误差突增仍有差异，本次 Classic 在 0.10 s 已明显跃升，SIH 在 0.11 s 才达到相同量级。
+
+舵效估计为 2 时两边均取得最低的误差范数中位数，Classic 与 SIH 分别为 7.30 和 7.27 °/s。按旧 MATLAB Fig. 17 口径，各算法均完成 100 次。下表为三轴角速度 RMS 中位数（Roll / Pitch / Yaw，°/s）。
+
+| 分配器 | Classic | SIH |
+|---|---:|---:|
+| INV | 10.89 / 9.51 / 35.00 | 10.65 / 9.39 / 34.53 |
+| WLS | 20.81 / 17.55 / 38.52 | 18.88 / 16.28 / 37.31 |
+| DIR | 22.55 / 23.71 / 38.36 | 18.53 / 19.53 / 37.47 |
+| PCA（PINDI） | 4.01 / 4.01 / 39.84 | 4.06 / 4.07 / 39.42 |
+
+PINDI 的 100 次水平位置 RMS 中位数在 Classic 和 SIH 分别为 0.257 m 和 0.260 m。SIH 的 DIR 高度设定值保持在约 2.46 m，启用测距的诊断批曾漂移至约 3.8 m。单架次 Fig. 16 中，WLS 水平 RMS 的差距仍较大，Classic 为 0.211 m、SIH 为 0.517 m，两批各 100 次的 WLS 中位数为 0.296 m 和 0.307 m。
 
 ### 论文与当前参数的对应关系
 
@@ -228,7 +263,7 @@ python3 Tools/simulation/pindi/experiment2.py
 1. 保持 DF4 定点悬停，先设 `MC_INDI_RATE_EN=1`、`MPC_INDI_ACC_EN=0` 和 `MPC_EN=0`，并设 `USER_PINDI_H1=1`、`IMU_DGYRO_CUTOFF=10`、`CA_TORQ_CUTOFF=10`、`MC_YAW_WEIGHT=1`。
 2. 在 PX4 Shell 执行 `param set USER_DIST_MAG 0.13962634` 和 `param set USER_ADD_DIST 1`。8° 偏置按历史试验的归一化舵指令顺序施加；分配器指令范围从 ±20° 收到 ±12°。
 3. 对四组分别执行 `param set CA_METHOD 3`（INV）、`7`（WLS）、`4`（DIR 对照组 DP_LPCA）、`6`（PCA）。每次切换后先等姿态稳定。
-4. 每组执行 `param set USER_ADD_REF 1`。触发时捕获当前航向，依次保持基准、基准 +45°、基准 −45°、基准各 2 s。看到 `PINDI yaw square done` 后，执行 `param set USER_ADD_REF 0`，再开始下一组。只在 DF4 Classic 的空中位置控制下触发。
+4. 每组执行 `param set USER_ADD_REF 1`。触发时捕获当前航向，依次保持基准、基准 +45°、基准 −45°、基准各 2 s。看到 `PINDI yaw square done` 后，执行 `param set USER_ADD_REF 0`，再开始下一组。只在 DF4 Classic 或 SIH SITL 的空中位置控制下触发。
 5. 最后一组完成后执行 `param set USER_ADD_DIST 0` 并降落。
 
 ### 比较结果

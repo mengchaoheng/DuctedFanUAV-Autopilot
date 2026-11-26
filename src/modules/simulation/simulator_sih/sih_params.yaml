@@ -558,6 +558,20 @@ parameters:
       default: 0.013798
       min: 0.0
       decimal: 6
+    SIH_DF_PINDI:
+      description:
+        short: DF4 SITL PINDI paper plant and IMU profile
+        long: >
+          Enables the constant-effectiveness DF4 plant and starts at the
+          paper's Classic heading. Select historical IMU noise or the usual
+          SIH per-sample noise. Applies at simulator startup on POSIX DF4.
+      type: enum
+      values:
+        0: Standard DF4
+        1: PINDI plant and historical IMU
+        2: PINDI plant and SIH IMU
+      default: 0
+      reboot_required: true
     SIH_ASPD_STD:
       description:
         short: Airspeed noise standard deviation

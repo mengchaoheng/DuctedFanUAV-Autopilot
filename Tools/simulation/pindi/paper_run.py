@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Run the PINDI paper profile in isolated headless DF4 Gazebo Classic instances."""
+"""Run the PINDI paper profile in isolated DF4 Classic or SIH instances."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import math
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
 
-from experiment2 import Experiment, METHODS, experiment_parameters
+from experiment2 import DF4_AIRFRAMES, Experiment, METHODS, disturbance_origin, experiment_parameters
 
 
 REPO = Path(__file__).resolve().parents[3]
@@ -40,6 +39,8 @@ CORRECTED_STAGE_CHANGES = (
 # A zero interval records at the publication rate.
 TOPICS = """vehicle_rates_setpoint 0 0
 vehicle_angular_velocity 0 0
+vehicle_angular_velocity_groundtruth 0 0
+sensor_gyro 0 0
 vehicle_attitude 0 0
 vehicle_attitude_setpoint 0 0
 vehicle_local_position 0 0
@@ -149,7 +150,7 @@ def run_tracking_traces(flight):
         flight.param(key, value)
 
 
-def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weights, h1_scale):
+def fly_protocol(flight, protocol, method, count, directory, current_wls_weights, h1_scale):
     match = protocol.split("=")
     is_sweep = len(match) == 2
     is_staged = protocol in STAGED_PROTOCOLS
@@ -182,10 +183,7 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
         if not tracking:
             flight.mode(4, 3)  # PX4 Auto Hold, as in the archived Experiment 1 ULogs.
             flight.target = None
-            match_time = re.search(r"PINDI preset enabled.*\(world time ([\d.]+) s\)", gazebo_log.read_text())
-            if not match_time:
-                raise RuntimeError("missing external disturbance activation and model-load time")
-            origin = float(match_time[1])
+            origin = disturbance_origin(directory)
 
         if tracking:
             if position_tracking:
@@ -239,9 +237,75 @@ def fly_protocol(flight, protocol, method, count, gazebo_log, current_wls_weight
             flight.land()
 
 
-def run_case(directory, build, instance, protocol, method, count, speed, seed, original_imu, current_wls_weights, h1_scale):
+def sih_parameters(protocol, original_imu):
+    tracking = protocol in (*TRACKING_PROTOCOLS, TRACE_PROTOCOL)
+    sweep = "=" in protocol
+    params = {
+        "SIH_DF_PINDI": 1 if original_imu else 2,
+        "SIH_MASS": 1.372, "SIH_T_MAX": 8.96e-6 * 2450**2,
+        "SIH_DF_ARM": 0.167, "SIH_DF_RAD": 0.069, "SIH_DF_ANG": math.radians(20),
+        "SIH_T_TAU": 0.03, "SIH_SV_TAU": 0.0, "SIH_KDV": 0.0, "SIH_KDW": 0.0,
+        "SIH_DISTSNSR_OVR": 10001.0,  # The Classic paper model has no rangefinder.
+        "SIH_DIST_EN": int(not tracking), "SIH_DIST_START": 150.0 if sweep else 30.0,
+        "SIH_DIST_DUR": 100.0 if sweep else 150.0,
+        "SIH_DM_AX": 0.1, "SIH_DM_AY": -0.1, "SIH_DM_AZ": 0.0,
+        "SIH_DM_HX": 0.2, "SIH_DM_HY": 0.4,
+        "IMU_GYRO_RATEMAX": 250, "IMU_INTEG_RATE": 250, "IMU_GYRO_NF0_FRQ": 0.0, "IMU_GYRO_NF1_FRQ": 0.0,
+    }
+    # Classic applies [0.1, 0.1, 0] in FLU. SIH takes FRD moments and has a
+    # separate DF4 default force preset that is absent from the paper.
+    params.update({f"SIH_DF_A{axis}": 0.0 for axis in "XYZ"})
+    return params
+
+
+def start_px4(build, rootfs, instance, env, log):
+    return subprocess.Popen([str(build / "bin/px4"), "-d", "-i", str(instance), str(rootfs / "etc")],
+                            cwd=rootfs, env=env, stdout=log, stderr=log)
+
+
+def stop_process(process):
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+class SimulationStartupError(RuntimeError):
+    pass
+
+
+def run_flight(directory, rootfs, px4, simulator, instance, protocol, method, count, current_wls_weights, h1_scale):
+    for _ in range(450):
+        if px4.poll() is not None:
+            raise SimulationStartupError(f"PX4 exited before logger startup ({px4.returncode})")
+        if "topics from logger_topics.txt" in (directory / "px4.log").read_text():
+            break
+        time.sleep(0.1)
+    else:
+        raise SimulationStartupError("PX4 logger did not start with the paper profile")
+    flight = Experiment(14540 + instance, simulator)
+    try:
+        if simulator == "sih":
+            try:
+                flight.until(lambda: flight.system != 0, "local SITL heartbeat", timeout=20)
+            except RuntimeError as error:
+                raise SimulationStartupError(str(error)) from error
+        print(f"{directory.name}: starting {protocol}", flush=True)
+        fly_protocol(flight, protocol, method, count, directory, current_wls_weights, h1_scale)
+    finally:
+        flight.link.close()
+    logs = list(rootfs.glob("log/*/*.ulg"))
+    if len(logs) != 1:
+        raise RuntimeError(f"{directory.name}: expected one ULog, found {len(logs)}")
+    print(f"{directory.name}: {logs[0]}", flush=True)
+
+
+def run_case_once(directory, build, instance, protocol, method, count, speed, seed, original_imu,
+                  current_wls_weights, h1_scale, simulator):
     directory.mkdir()
-    model = write_model(directory, instance, protocol, original_imu)
     rootfs = directory / "rootfs"
     logging = rootfs / "etc/logging"
     # PX4 maps its readonly init scripts under rootfs/etc. The separate logger
@@ -249,13 +313,7 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed, o
     rootfs.mkdir()
     env = os.environ.copy()
     env.update({
-        "PX4_SIM_MODEL": "gazebo-classic_ductedfan4",
-        "PX4_PINDI_EXTERNAL_DIST": "0" if protocol in (*TRACKING_PROTOCOLS, TRACE_PROTOCOL) else "1",
         "PX4_SIM_SPEED_FACTOR": str(speed),
-        "GAZEBO_MASTER_URI": f"http://127.0.0.1:{11460 + instance}",
-        "GAZEBO_IP": "127.0.0.1", "GAZEBO_MODEL_DATABASE_URI": "",
-        "GAZEBO_MODEL_PATH": str(CLASSIC / "models"),
-        "GAZEBO_PLUGIN_PATH": str(build / "build_gazebo-classic"),
         "PX4_PARAM_SDLOG_PROFILE": "0",
     })
     if protocol in STAGED_PROTOCOLS:
@@ -264,6 +322,27 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed, o
     shutil.copytree(build / "etc", rootfs / "etc", symlinks=True)
     logging.mkdir(parents=True, exist_ok=True)
     (logging / "logger_topics.txt").write_text(TOPICS)
+
+    if simulator == "sih":
+        env.update({"PX4_SIM_MODEL": "sihsim_ductedfan4", "PX4_SIMULATOR": "sihsim", "PX4_SIM_SEED": str(seed)})
+        env.update({f"PX4_PARAM_{name}": str(value) for name, value in sih_parameters(protocol, original_imu).items()})
+        with (directory / "px4.log").open("w") as pxlog:
+            px4 = start_px4(build, rootfs, instance, env, pxlog)
+            try:
+                run_flight(directory, rootfs, px4, simulator, instance, protocol, method, count, current_wls_weights, h1_scale)
+            finally:
+                stop_process(px4)
+        return
+
+    model = write_model(directory, instance, protocol, original_imu)
+    env.update({
+        "PX4_SIM_MODEL": "gazebo-classic_ductedfan4",
+        "PX4_PINDI_EXTERNAL_DIST": "0" if protocol in (*TRACKING_PROTOCOLS, TRACE_PROTOCOL) else "1",
+        "GAZEBO_MASTER_URI": f"http://127.0.0.1:{11460 + instance}",
+        "GAZEBO_IP": "127.0.0.1", "GAZEBO_MODEL_DATABASE_URI": "",
+        "GAZEBO_MODEL_PATH": str(CLASSIC / "models"),
+        "GAZEBO_PLUGIN_PATH": str(build / "build_gazebo-classic"),
+    })
     bin_dir = Path(os.getenv("PINDI_GAZEBO_BIN", shutil.which("gzserver") or "gzserver")).parent
     gz = str(bin_dir / "gz") if bin_dir != Path(".") else "gz"
     gzserver = str(bin_dir / "gzserver") if bin_dir != Path(".") else "gzserver"
@@ -274,7 +353,6 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed, o
         server = subprocess.Popen([gzserver, "--verbose", "--pause", "--seed", str(seed),
                                    str(CLASSIC / "worlds/empty.world")], env=env, stdout=gzlog, stderr=gzlog)
         px4 = None
-        flight = None
         try:
             for _ in range(30):
                 if server.poll() is not None:
@@ -291,8 +369,7 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed, o
             subprocess.run([gz, "model", f"--spawn-file={model}", "--model-name=ductedfan4",
                             "-x", "1.01", "-y", "0.98", "-z", "0.83"], env=env, check=True, timeout=20,
                            stdout=gzlog, stderr=gzlog)
-            px4 = subprocess.Popen([str(build / "bin/px4"), "-d", "-i", str(instance), str(rootfs / "etc")],
-                                   cwd=rootfs, env=env, stdout=pxlog, stderr=pxlog)
+            px4 = start_px4(build, rootfs, instance, env, pxlog)
             for _ in range(600):
                 if px4.poll() is not None:
                     raise RuntimeError(f"PX4 exited during startup ({px4.returncode})")
@@ -304,38 +381,33 @@ def run_case(directory, build, instance, protocol, method, count, speed, seed, o
                 raise RuntimeError("PX4 did not reach the simulator connection")
             subprocess.run([gz, "world", "-p", "0"], env=env, check=True, timeout=15,
                            stdout=gzlog, stderr=gzlog)
-            for _ in range(450):
-                if px4.poll() is not None:
-                    raise RuntimeError(f"PX4 exited before logger startup ({px4.returncode})")
-                if "topics from logger_topics.txt" in (directory / "px4.log").read_text():
-                    break
-                time.sleep(0.1)
-            else:
-                raise RuntimeError("PX4 logger did not start with the paper profile")
-            print(f"{directory.name}: starting {protocol}", flush=True)
-            flight = Experiment(14540 + instance)
-            fly_protocol(flight, protocol, method, count, directory / "gazebo.log", current_wls_weights, h1_scale)
-            logs = list(rootfs.glob("log/*/*.ulg"))
-            if len(logs) != 1:
-                raise RuntimeError(f"{directory.name}: expected one ULog, found {len(logs)}")
-            print(f"{directory.name}: {logs[0]}", flush=True)
+            run_flight(directory, rootfs, px4, simulator, instance, protocol, method, count, current_wls_weights, h1_scale)
         finally:
-            if flight is not None:
-                flight.link.close()
-            for process in (px4, server):
-                if process is not None and process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+            stop_process(px4)
+            stop_process(server)
+
+
+def run_case(directory, build, instance, protocol, method, count, speed, seed, original_imu, current_wls_weights,
+             h1_scale, simulator="classic"):
+    args = (directory, build, instance, protocol, method, count, speed, seed, original_imu,
+            current_wls_weights, h1_scale, simulator)
+    try:
+        run_case_once(*args)
+    except SimulationStartupError as error:
+        if simulator != "sih":
+            raise
+        # Retry a local PX4 startup with a new parameter store. Flight errors
+        # use a different exception and retain the original case for inspection.
+        directory.rename(directory.with_name(directory.name + ".startup-failed"))
+        print(f"{directory.name}: retrying SIH startup after {error}", file=sys.stderr, flush=True)
+        run_case_once(*args)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New directory for independent runs and their ULogs")
     parser.add_argument("--build", type=Path, default=REPO / "build/px4_sitl_default")
+    parser.add_argument("--simulator", choices=DF4_AIRFRAMES, default="classic")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     parser.add_argument("--protocol", nargs="+", default=["exp2"],
                         help="exp2, exp2-traces, exp2-offboard, exp1, exp1-5hz, exp1-corrected, tau=SECONDS or kc=VALUE")
@@ -348,7 +420,7 @@ def main():
     imu.add_argument("--original-imu", dest="original_imu", action="store_true", default=True,
                      help="Use the paper's archived IMU noise (default)")
     imu.add_argument("--native-imu", dest="original_imu", action="store_false",
-                     help="Use the current Classic model's default IMU noise for comparison")
+                     help="Use the selected simulator's normal IMU noise for comparison")
     parser.add_argument("--current-wls-weights", action="store_true", help="Use current normalized PX4 WLS weights for comparison")
     parser.add_argument("--h1-scale", type=float,
                         help="Use the first-order H1 and scale the paper's cutoffs by this factor (e.g. 0.7)")
@@ -375,7 +447,8 @@ def main():
                 name = case.relative_to(output).as_posix()
                 jobs[name] = pool.submit(run_case, case, args.build.resolve(),
                                          args.first_instance + index, protocol, method, args.count,
-                                         args.speed, args.seed, args.original_imu, args.current_wls_weights, args.h1_scale)
+                                         args.speed, args.seed, args.original_imu, args.current_wls_weights, args.h1_scale,
+                                         args.simulator)
             for name, job in jobs.items():
                 try:
                     job.result()

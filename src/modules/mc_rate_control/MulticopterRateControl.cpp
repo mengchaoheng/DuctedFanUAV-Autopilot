@@ -189,7 +189,8 @@ MulticopterRateControl::computeIndiTorqueSetpoint(const Vector3f &rates, const V
 	const hrt_abstime indi_start = hrt_absolute_time();
 	Vector3f acceleration_feedback = angular_accel;
 #if defined(__PX4_POSIX)
-	if (_param_sys_autostart.get() == 22002 && _param_user_pindi_tau.get() >= 0.f
+	const int32_t airframe = _param_sys_autostart.get();
+	if ((airframe == 22002 || airframe == 22018) && _param_user_pindi_tau.get() >= 0.f
 	    && _param_user_pindi_fb.get() != 1) {
 		allocated_torque.setZero();
 
