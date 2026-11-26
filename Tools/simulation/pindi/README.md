@@ -11,69 +11,78 @@
 ```sh
 DONT_RUN=1 make px4_sitl gazebo-classic_ductedfan4
 
-python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-100-original-imu \
+python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-100-first-order \
   --count 100 --jobs 4 --speed 6
 
-python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-exp1-original-imu \
+python3 Tools/simulation/pindi/paper_run.py build/pindi-sitl/paper-exp1-first-order \
   --protocol exp1 exp1-5hz exp1-corrected tau=0.008 tau=0.01 tau=0.03 tau=0.05 tau=0.07 tau=0.08 tau=0.09 \
   kc=1 kc=2 kc=3 kc=4 kc=5 kc=6 --jobs 4 --speed 6
 ```
 
 每次命令使用新的输出目录。脚本分别为每个条件建立 Gazebo master、PX4 实例、局部连接端口和空的 SITL 工作目录。Intel Homebrew 的 Classic 如不在 PATH 首位，可设置 `PINDI_GAZEBO_BIN=/usr/local/bin/gzserver`。可用 `--count 2 --methods INV PCA --jobs 2` 先验收起飞和时序。
 
-**模型与控制链。** 论文配置启用恒定舵效 $F_i = 3\delta_i$，力臂使用 0.167 m 和 0.069 m，并恢复历史机身质量、推力模型参数和陀螺仪噪声设置。PX4 用 `USER_PINDI_TAU=0.03` 实现四舵一阶动态，Classic 直接接收其运动学舵角。分配器用未叠加扰动的舵状态计算 $Bu_0$，再用 `CA_TORQ_CUTOFF` 滤波。定常线性 $B$ 下，这与先对四舵独立低通再乘 $B$ 等价。延迟补偿设为零。现行 INV、DP_LPCA、PCA 和 WLS 后端以及当前 PX4 外环用于全部试验。
+若要补测当前配置开始明显恶化的时间常数，可将 `tau=0.11` 加到 Experiment 1 的 `--protocol` 列表。
 
-**Experiment 1。** 四阶段试验使用历史力矩预设与原日志中的换参数时刻，依次切换速率 P、INDI 的舵反馈低通旁路、启用舵反馈低通、舵反馈置零。`exp1` 使用当前滤波器实际的 1 Hz。`exp1-5hz` 显式设为 5 Hz，对应当年下限钳制后的实际值。`exp1-corrected` 按补充 ULog `07_12_00.ulg` 的时序复跑 20、8、5、1、0.5、0.3 Hz，脚本检查每段反馈实际生效的截止频率。扫描的每个条件在起飞后改时间常数或分配器估计舵效，保持被控对象的舵效为 3。以 Gazebo 记录的模型加载时刻为原点，在 150–250 s 外扰区间统计三轴角速度误差二范数及四分位数。
+**模型与控制链。** 论文配置启用恒定舵效 $F_i = 3\delta_i$，力臂使用 0.167 m 和 0.069 m，并恢复历史机身质量和推力模型参数。默认沿用当前 Gazebo Classic 的 IMU 噪声，`--original-imu` 可重跑历史噪声灵敏度。PX4 用 `USER_PINDI_TAU=0.03` 实现四舵一阶动态，Classic 直接接收其运动学舵角。$H_1$ 沿用当前 PX4 的一阶角加速度滤波。`IMU_DGYRO_CUTOFF` 默认取论文二阶截止频率的 0.70 倍，以匹配外扰频段的相位延迟。`--h1-scale 1` 可复跑相同名义截止频率的对照。分配器用未叠加扰动的舵状态计算 $Bu_0$，再用 `CA_TORQ_CUTOFF` 滤波。定常线性 $B$ 下，这与先对四舵独立低通再乘 $B$ 等价。延迟补偿设为零。试验沿用当前 PX4 外环和四种分配器。
 
-**Experiment 2。** 每种算法各用一次独立飞行，按原始日志的约 14 s 周期连续触发 100 次。设定值序列为当前航向、+45°、−45°、当前航向，每段 2 s。悬停高度 2.5 m、舵偏置 8°、分配限位 ±12°、反馈截止频率 10 Hz。关闭外部力矩。脚本保留完整的 400 次窗口，各条件使用相同的仿真种子和运行协议。
+**Experiment 1。** 起飞稳定后进入原 ULog 使用的 Auto Hold。`exp1-corrected` 按补充 ULog `07_12_00.ulg` 的时序复跑，是 Fig. 9*–11* 的对照。当前一阶 $H_1$ 依次使用 21、14、7、5.6 Hz。修正后的 $H_2$ 依次使用 20、8、5、1、0.5、0.3 Hz，脚本检查每段实际生效的截止频率。`exp1` 和 `exp1-5hz` 复跑早期短流程，分别用真实的 1 Hz 和旧程序下限钳制后的 5 Hz。扫描的每个条件在起飞后改时间常数或分配器估计舵效，保持被控对象的舵效为 3。以 Gazebo 记录的模型加载时刻为原点，在 150–250 s 外扰区间统计三轴角速度误差二范数及四分位数。
+
+**Experiment 2。** 每种算法各用一次独立飞行，按原始日志的约 14 s 周期连续触发 100 次。设定值序列为当前航向、+45°、−45°、当前航向，每段 2 s。悬停高度 2.5 m、舵偏置 8°、分配限位 ±12°、$H_1$ 等效设置 7 Hz、$H_2$ 维持 10 Hz。关闭外部力矩。脚本保留完整的 400 次窗口，各条件使用相同的仿真种子和运行协议。
+
+**WLS 权重。** 旧 `wls_alloc_gen()` 给角加速度误差三轴等权，正则项按弧度计。当前 `ControlAllocationWLS` 对归一化力矩与归一化舵量优化。复现脚本把论文目标折算到当前坐标，设 Roll/Pitch/Yaw 权重为 21.52 / 21.45 / 59.35，舵角权重为 0.349，保持原论文 $\gamma=10^6$。`--current-wls-weights` 可复跑归一化力矩等权的对照。归一化力矩等权时，换算到角加速度的平方误差代价，Yaw 权重约为 Roll 的 13%。舵量饱和时，原权重会为保留航向力矩多让出一部分 Roll/Pitch 力矩。
 
 ### 计算与绘图
 
 将原 PINDI 数据目录传给分析脚本。需要 `12_02_42.ulg`、四组原始重复飞行 ULog、Experiment 1 的 ULog 与两个扫描数据目录中用于识别原运行的 MAT 文件名。跑补充试验时也需要 `07_12_00.ulg`，该日志的固件为 `0cd9ec1a51`，PINDI 仓库的补充结果与说明见 `61e3069927`。
 
 ```sh
-python3 Tools/simulation/pindi/paper_figures.py build/pindi-sitl/paper-100-original-imu \
+python3 Tools/simulation/pindi/paper_figures.py build/pindi-sitl/paper-100-first-order \
   --original /path/to/PINDI/data \
-  --exp1-run build/pindi-sitl/paper-exp1-original-imu \
-  --output build/pindi-sitl/paper-figures-original-imu
+  --corrected-reference /path/to/corrected/data/07_12_00.ulg \
+  --exp1-run build/pindi-sitl/paper-exp1-first-order \
+  --output build/pindi-sitl/paper-figures-first-order
 ```
 
 三轴误差用机体系实测角速度减设定值。新旧 ULog 都按每次触发后第 1–9 s 的 8 s 窗口做线性插值，在 250 Hz 网格上逐轴算 RMS。欧拉角误差按同一网格计算，并包络到 ±180°。原 MATLAB 脚本用于 Fig. 17 的命令起止标记实测相隔 10 s。复现图使用同一 8 s 口径重算原始日志和现有日志。也可用 `--published` 导入从原 `results/rms_data.mat` 导出的无表头 CSV，列顺序为算法 ID、三轴角速度 RMS、三轴角度 RMS。
 
-Fig. 14–16 左列重绘论文代表架次，右列展示当前每组滚转与俯仰 RMS 合成量最接近中位数的一次。Fig. 15 的分配误差换算至角加速度单位，舵量用分配后、执行器动态和舵偏置之前的命令。Fig. 17 使用全部试验，逐次结果保存在 `rms_per_trial.csv`。Experiment 1 另外输出阶段对比图、时间常数和舵效失配扫描图。
+Fig. 9*–11* 左列重绘 PINDI 首页的修正试验，右列显示当前结果。Fig. 9* 显示滚转角、角速度设定值与实测值，以及以 rad/s² 表示的角加速度。Fig. 10* 显示滚转配平反馈、误差反馈和执行器动态之后的第 1 片舵角。理论配平曲线用已知力矩和陀螺耦合计算，原补充日志的滚转力矩相位由接通 INDI 前的记录对齐。Fig. 11* 按五个阶段画出相对悬停点的水平轨迹。`Experiment_1_yaw_bypass.png` 单独显示 H₂ 旁路期间最后一次降低 H₁ 截止频率后的航向角速度。
 
-### Experiment 2 历史 IMU 噪声
+Fig. 14–16 左列重绘论文代表架次，右列展示当前每组滚转与俯仰 RMS 合成量最接近中位数的一次。Fig. 15 的分配误差换算至角加速度单位，舵量用分配后、执行器动态和舵偏置之前的命令。Fig. 17 使用全部试验，逐次结果保存在 `rms_per_trial.csv`。Experiment 1 另外输出时间常数和舵效失配扫描图。
 
-四组各完成 100 次。下表为论文 8 秒口径的逐次 RMS 中位数，单位为 °/s。
+### Experiment 2 最终一阶配置
 
-| 算法 | 原日志 Roll / Pitch / Yaw | 当前 Roll / Pitch / Yaw |
+飞控 `c4805ce7f9`，当前默认 IMU。四组各 100 次。列为同一 8 秒口径的 Roll / Pitch / Yaw 角速度 RMS 中位数，单位为 °/s。
+
+| 分配器 | 原始日志 | 当前复现 |
 |---|---:|---:|
-| INV | 12.63 / 12.46 / 40.30 | 11.89 / 12.57 / 42.90 |
-| WLS | 22.57 / 21.59 / 43.74 | 5.48 / 5.35 / 43.57 |
-| DIR（DP_LPCA） | 20.92 / 22.95 / 44.13 | 21.01 / 22.59 / 44.38 |
-| PCA（PINDI） | 4.10 / 4.13 / 46.95 | 4.03 / 4.03 / 48.08 |
+| INV | 12.63 / 12.46 / 40.30 | 10.31 / 10.58 / 39.91 |
+| WLS | 22.57 / 21.59 / 43.74 | 20.02 / 17.51 / 41.65 |
+| DIR（DP_LPCA） | 20.92 / 22.95 / 44.13 | 15.52 / 15.64 / 41.10 |
+| PCA（PINDI） | 4.10 / 4.13 / 46.95 | 0.85 / 0.85 / 44.20 |
 
-PCA 在两代日志中的 Roll/Pitch 角速度和姿态 RMS 都最低。当前 PCA 的 Roll/Pitch 角速度 RMS 较次优的 WLS 分别低 26% 和 25%，航向 RMS 与其余组同量级，数值最高。当前 WLS 的 Roll/Pitch 误差较原日志大幅降低。四组 rate INDI 在所有计分窗口持续生效，WLS 的 solver fallback 约占其计分窗口样本的 0.06%，其余三组为 0%。记录里的 PX4 构建提交为 `da8bd66ebf`。
+PINDI 保持最低 Roll/Pitch 角速度和姿态 RMS。四组 Yaw 角速度 RMS 同量级，PINDI 数值最高。所有计分窗口均启用 rate INDI，WLS 的求解回退约占其样本的 0.32%，其余三组为 0%。
 
-### Experiment 2 当前默认 IMU 噪声对照
+### WLS 单变量对照
 
-每组 100 次，共 400 次，窗口内 rate INDI 生效比例均为 100%，舵面矩阵 fallback 为 0%。下表给出按同一 8 秒网格重算的三轴角速度 RMS 中位数，单位为 °/s。
+三组当前 WLS 对照使用同一版一阶 H₁ 固件 `da8bd66ebf`，各取 100 次。原始日志也按相同口径取 100 次。列为 Roll / Pitch / Yaw 角速度 RMS 中位数，单位为 °/s。
 
-| 算法 | 原日志 Roll / Pitch / Yaw | 当前 Roll / Pitch / Yaw |
-|---|---:|---:|
-| INV | 12.63 / 12.46 / 40.30 | 10.10 / 10.13 / 40.62 |
-| WLS | 22.57 / 21.59 / 43.74 | 3.68 / 3.59 / 41.50 |
-| DIR（DP_LPCA） | 20.92 / 22.95 / 44.13 | 15.00 / 14.97 / 41.73 |
-| PCA | 4.10 / 4.13 / 46.95 | 0.85 / 0.86 / 44.76 |
+| WLS 配置 | Roll / Pitch / Yaw |
+|---|---:|
+| 论文原始日志 | 22.57 / 21.59 / 43.74 |
+| 当前归一化等权，默认 IMU | 3.68 / 3.59 / 41.50 |
+| 当前归一化等权，历史 IMU | 5.48 / 5.35 / 43.57 |
+| 论文权重，默认 IMU | 18.70 / 16.04 / 41.68 |
 
-PCA 在新旧两组的 Roll/Pitch 角速度和姿态 RMS 都最低。新版 WLS 的 Roll/Pitch 结果改善，三个非 PCA 对照组的排序随实现变化。当前航向角速度 RMS 中位数分布在 40.62–44.76 °/s，PCA 的收益集中在 Roll/Pitch。使用 `--native-imu` 可重复这一对照。日志位于 `build/pindi-sitl/paper-100`，绘图与比较 CSV 位于 `build/pindi-sitl/paper-figures`。本次飞控二进制对应 `da8bd66ebf`。
+使用同一个当前求解器，仅换算目标函数权重就恢复了大部分 Roll/Pitch 差距。离线把旧 `wls_alloc_gen` 与论文目标的有界最小二乘解施加到相同指令上，残差一致到报告精度。当前 DF4 默认 IMU 与历史 IMU 的比较均保留了 PCA 的 Roll/Pitch 优势。两版噪声主要影响 RMS 绝对值，因此复现默认沿用现有 IMU 噪声。
+
+同一一阶 H₁ 固件下的四算法噪声对照各跑了 100 次。以 PCA 为例，默认 IMU 的 Roll/Pitch RMS 为 0.85 / 0.86 °/s，历史 IMU 为 4.03 / 4.03 °/s。完整对照见 `build/pindi-sitl/paper-figures` 和 `build/pindi-sitl/paper-figures-original-imu`。
 
 ### Experiment 1 与原始试验及修正后的补充试验对照
 
-1. **抗扰与反馈。** 开启 INDI 后，当前 Roll/Pitch 角速度 RMS 由 26.46 / 32.56 降至 4.60 / 5.91 °/s。舵反馈置零后回到 29.67 / 35.74 °/s。原日志同阶段为 29.93 / 32.23、5.35 / 5.67、28.54 / 36.51 °/s。舵反馈旁路且 $H_1=8$ Hz 时，原日志出现的航向振荡在当前阶段中没有重现。
-2. **截止频率。** 旧原日志最后一段的实际截止频率是 5 Hz。按 5 Hz 同跑，原/当前 Roll/Pitch RMS 为 4.89 / 8.21 与 4.86 / 7.89 °/s。补充 ULog 后来的真实低截止频率试验与当前结果吻合。从 8 降到 1 Hz 时，原补充日志由 4.79 / 7.00 升至 10.43 / 22.17 °/s，当前由 4.43 / 6.88 升至 10.29 / 22.48 °/s。当前降到 0.3 Hz 仍保持高度，Roll/Pitch RMS 升至 28.73 / 46.53 °/s。`Experiment_1_corrected_cutoffs.png` 与 `experiment1_corrected_cutoffs.csv` 使用每次改截止频率后 2 s 起、下次切换前 0.5 s 止的 250 Hz 网格。
-3. **执行器时间常数（Fig. 12）。** 在原日志和当前共有的 0.008–0.08 s 范围，三轴角速度误差范数的中位数随时间常数增加，当前为 6.85–11.23 °/s，原日志为 7.02–11.33 °/s。原论文正文报告 0.09 s 时失稳，归档 Fig. 12 脚本实际绘制到 0.08 s。当前 0.09 s 完成 100 s 外扰悬停，误差范数中位数升至 13.90 °/s。
-4. **舵效失配（Fig. 13）。** 原日志最低误差对应估计舵效 2，当前对应估计舵效 3，二者的误差范数中位数分别为 7.24 与 7.80 °/s。当前估计值为 1 或 2 时出现持续航向跟踪误差，Yaw 角速度 RMS 分别达到 200.59 和 147.09 °/s。估计值 3–6 的新旧误差范数分布接近。图中纵轴用对数刻度。
+1. **抗扰与反馈。** 在修正后的时序中，启用 INDI 后，当前 Roll/Pitch 角速度 RMS 从 27.24 / 32.15 降到 1.66 / 3.61 °/s，舵反馈置零后回升到 28.95 / 35.75 °/s。原补充日志同阶段为 27.97 / 32.51、4.24 / 5.36、29.33 / 36.04 °/s。实际 $H_2$ 从 8 降到 1 Hz 时，当前误差由 2.55 / 5.85 升至 9.67 / 22.16 °/s，原补充日志由 4.79 / 7.00 升至 10.43 / 22.17 °/s。降到真实 0.3 Hz 后，当前为 28.45 / 46.39 °/s，原补充日志为 28.64 / 46.26 °/s。截止频率的统计窗口从切换后 2 s 到下次切换前 0.5 s，按 250 Hz 取样。
+2. **航向振荡定位。** 原补充日志在 $H_1$ 降到 8 Hz 时出现约 5.6 Hz 的机体系航向角速度振荡，$H_2$ 当时仍旁路。切换后 6 s 的 Yaw 跟踪 RMS 为 35.10 °/s，临时二阶 H₁ 诊断为 26.98 °/s，最终当前一阶为 0.87 °/s。外扰频率 0.4 Hz 下，二阶 8 Hz 与一阶 5.6 Hz 的相位约为 −4.04° 和 −4.08°。在 5.625 Hz，两者的增益约为 0.90 和 0.68，相位约为 −63° 和 −43°。将一阶降至 2.64 Hz 后，相位接近原值但增益降至 0.41。实测多个截止频率后，最终选择匹配外扰频段的一阶设置。可用 `--two-pole-diagnostic /path/to/diagnostic.ulg` 把临时二阶验证日志加入航向图。
+3. **执行器时间常数（Fig. 12）。** 当前误差随时间常数上升。归档 ULog `03_33_25.ulg` 中，旧 0.09 s 工况的误差范数中位数达到 90.16 °/s，仍维持高度并正常降落。当前 0.09 s 工况的中位数为 11.00 °/s。延长至 0.11 s 时，当前误差范数中位数升到 168.68 °/s，垂向位置误差峰值 1.90 m。明显恶化出现在不同的时间常数区间。
+4. **舵效失配（Fig. 13）。** 通用分配器的弱轴阈值为 0.05。估计舵效为 2 时，航向系数 0.0482 N·m 被清零。复现配置保留非零舵效后，估计值从 3 降到 2 时，三轴角速度误差范数中位数从 5.77 降到 4.23 °/s，复现了低估一档的收益。当前估计值为 1 时中位数为 2.79 °/s，原日志最优值是 2。把一阶 H₁ 从 7 Hz 降到 3.3 Hz 再测，估计为 1 和 2 的中位数分别为 2.83 和 4.24 °/s。Fig. 12 和 Fig. 13 的纵轴用对数刻度。
 
 ## Experiment 2 快速单架次验证
 
@@ -140,3 +149,5 @@ PX4_PINDI_EXTERNAL_DIST=1 HEADLESS=1 make px4_sitl gz_ductedfan4
 本机验证中，完整 DF4 Classic SITL 加载了 30 s 开始、持续 150 s 的预设。独立 gz 插件测试记录了仿真第 30 秒开始施加扰动力矩。
 
 [PINDI 原始试验步骤](https://github.com/mengchaoheng/PINDI/blob/main/settings.md)
+
+[PINDI 修正截止频率后的补充试验](https://github.com/mengchaoheng/PINDI#additional-validation-with-corrected-low-pass-cutoff-frequencies)

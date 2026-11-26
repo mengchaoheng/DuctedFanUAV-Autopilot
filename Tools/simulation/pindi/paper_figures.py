@@ -318,7 +318,7 @@ def plot_exp1(run, archive, output):
             flight = Flight(read_log(archive / "03_33_25.ulg"), True)
             rates, _ = flight.errors(150e6 + np.arange(25_000) * 4000)
             original[0.09] = np.linalg.norm(rates, axis=1)
-        unstable, missing = [], []
+        unstable, missing = {}, []
         for directory in run.glob(f"{sweep}=*"):
             value = float(directory.name.split("=")[1])
             if not list(directory.glob("rootfs/log/*/*.ulg")):
@@ -332,15 +332,16 @@ def plot_exp1(run, archive, output):
             target = series(log, "vehicle_local_position_setpoint", ("x", "y", "z"))
             try:
                 rates, _ = flight.errors(grid)
+                norms = np.linalg.norm(rates, axis=1)
                 error = interpolate(*pos, grid) - interpolate(*target, grid)
                 status = log.get_dataset("vehicle_status").data
                 in_window = (status["timestamp"] >= grid[0]) & (status["timestamp"] <= grid[-1])
                 if not np.any(in_window) or np.any(status["arming_state"][in_window] != 2) or np.max(abs(error[:, 2])) > 1:
-                    unstable.append(value)
+                    unstable[value] = norms
                 else:
-                    current[value] = np.linalg.norm(rates, axis=1)
+                    current[value] = norms
             except ValueError:
-                unstable.append(value)
+                unstable[value] = None
 
         values = sorted(original.keys() | current.keys() | set(unstable) | set(missing))
         with (output / f"experiment1_{sweep}.csv").open("w", newline="") as stream:
@@ -349,8 +350,9 @@ def plot_exp1(run, archive, output):
             for label, scores in (("original", original), ("current", current)):
                 for value, samples in sorted(scores.items()):
                     writer.writerow((label, value, len(samples), *np.quantile(samples, [.25, .5, .75])))
-            for value in unstable:
-                writer.writerow(("current_unstable", value, 0, "", "", ""))
+            for value, samples in sorted(unstable.items()):
+                stats = (0, "", "", "") if samples is None else (len(samples), *np.quantile(samples, [.25, .5, .75]))
+                writer.writerow(("current_unstable", value, *stats))
             for value in missing:
                 writer.writerow(("current_missing_log", value, 0, "", "", ""))
 
@@ -369,10 +371,10 @@ def plot_exp1(run, archive, output):
             ax.text(values.index(value) + .18, .02, "no log", transform=ax.get_xaxis_transform(),
                     rotation=90, ha="center", color="#556070", fontsize=8)
         ax.set_xticks(range(len(values)), [f"{value:g}" for value in values])
+        ax.set_xlim(-0.5, len(values) - 0.5)
         ax.set_xlabel("Actuator time constant (s)" if sweep == "tau" else "Estimated vane effectiveness")
         ax.set_ylabel("Angular-rate error norm (deg/s)")
-        if sweep == "kc":
-            ax.set_yscale("log")
+        ax.set_yscale("log")
         ax.grid(axis="y", alpha=.25)
         ax.legend([plt.Line2D([], [], color=c, lw=6) for c in ("#8999ad", "#197468")],
                   ["Original", "Current"], loc="best")
@@ -397,12 +399,16 @@ def corrected_events(log, original):
     return events
 
 
-def plot_corrected_traces(flights, current_disturbance_start, output):
+def plot_corrected_traces(flights, current_disturbance_start, output, two_pole_diagnostic=None):
     states, state_axes = plt.subplots(3, 2, sharex=True, sharey="row", figsize=(13, 6), layout="constrained")
     controls, control_axes = plt.subplots(3, 2, sharex=True, sharey="row", figsize=(13, 6), layout="constrained")
     xy, xy_axes = plt.subplots(1, 2, sharex=True, sharey=True, figsize=(9, 5), layout="constrained")
-    yaw, yaw_axes = plt.subplots(3, 1, sharex=True, sharey=True, figsize=(9, 6), layout="constrained")
-    for ax, (label, flight) in zip(yaw_axes, flights):
+    yaw_flights = flights.copy()
+    if two_pole_diagnostic:
+        yaw_flights.insert(-1, ("Diagnostic run with two-pole H₁", Flight(read_log(two_pole_diagnostic), False)))
+    yaw, yaw_axes = plt.subplots(len(yaw_flights), 1, sharex=True, sharey=True,
+                                 figsize=(9, 2 * len(yaw_flights)), layout="constrained")
+    for ax, (label, flight) in zip(yaw_axes, yaw_flights):
         changes = [(t, value) for t, key, value in flight.log.changed_parameters if key == "IMU_DGYRO_CUTOFF" and t < 80e6]
         start, cutoff = changes[-1]
         grid = np.arange(0, 6, 0.004) * 1e6 + start
@@ -448,6 +454,7 @@ def plot_corrected_traces(flights, current_disturbance_start, output):
         control = ((-trim, expected_trim, r"$-\nu_h$ (rad/s²)"), (error, None, r"$\nu_c$ (rad/s²)"),
                    (vane, None, r"Vane $u_1$ (deg)"))
         events = corrected_events(log, flight.original)
+        initial_h1 = log.initial_parameters["IMU_DGYRO_CUTOFF"]
         for panel, traces, color, ref_label in ((state_axes, state, "#9b3559", "Setpoint"),
                                                 (control_axes, control, "#693b9b", "Expected from applied torque")):
             panel[0, column].set_title(label)
@@ -459,6 +466,8 @@ def plot_corrected_traces(flights, current_disturbance_start, output):
                 for index, (event, tag) in enumerate(events.items()):
                     axis.axvline(event, color="#8793a1", linewidth=.65, alpha=.85)
                     if row == 0:
+                        if tag == "INDI":
+                            tag = f"INDI · $H_1$ {initial_h1:g} Hz"
                         axis.text(event + .7, .04 + .09 * (index % 2), tag, transform=axis.get_xaxis_transform(),
                                   fontsize=7, color="#273c50", bbox={"facecolor": "white", "edgecolor": "none", "pad": .4})
                 if column == 0:
@@ -485,7 +494,7 @@ def plot_corrected_traces(flights, current_disturbance_start, output):
         save(figure, output / f"Figure_{name}_corrected.png")
 
 
-def plot_corrected_cutoffs(directory, archive, output, corrected_reference):
+def plot_corrected_cutoffs(directory, archive, output, corrected_reference, two_pole_diagnostic):
     log = read_log(corrected_reference or archive / "07_12_00.ulg")
     current = flight_log(directory)
     values = (20, 8, 5, 1, 0.5, 0.3)
@@ -531,7 +540,7 @@ def plot_corrected_cutoffs(directory, archive, output, corrected_reference):
         (label, Flight(data, original))
         for label, data, original in (("Paper log before the cutoff fix", old, True),
                                       ("Published corrected run", log, True), ("Current SITL", current, False))
-    ], model_load_time(directory) + 30, output)
+    ], model_load_time(directory) + 30, output, two_pole_diagnostic)
 
 
 def main():
@@ -543,6 +552,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--exp1-run", type=Path, help="Run directory containing the Experiment 1 cases")
     parser.add_argument("--corrected-reference", type=Path, help="Corrected Experiment 1 ULog if separate from --original")
+    parser.add_argument("--two-pole-diagnostic", type=Path, help="Optional two-pole diagnostic ULog for the yaw plot")
     parser.add_argument("--exp1-only", action="store_true", help="Generate only Experiment 1 figures")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -552,7 +562,7 @@ def main():
         plot_exp1(args.exp1_run, args.original, args.output)
         corrected = args.exp1_run / "exp1-corrected"
         if corrected.is_dir():
-            plot_corrected_cutoffs(corrected, args.original, args.output, args.corrected_reference)
+            plot_corrected_cutoffs(corrected, args.original, args.output, args.corrected_reference, args.two_pole_diagnostic)
 
 
 if __name__ == "__main__":
