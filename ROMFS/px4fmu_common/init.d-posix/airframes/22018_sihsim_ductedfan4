@@ -8,13 +8,12 @@
 #
 
 . ${R}etc/init.d/rc.mc_defaults
-# Original DF4 parameter baseline, inlined into this airframe.
-# Attitude and PID rate control.
-param set-default MC_ATT_ERR_MODE 3
+# Use the same PX4 attitude and rate controllers for both course trials.
+param set MC_ATT_ERR_MODE 0
 param set-default MC_ROLL_P 6
 param set-default MC_PITCH_P 6
 param set-default MC_YAW_P 5
-param set-default MC_YAW_WEIGHT 1
+param set MC_YAW_WEIGHT 1
 param set-default MC_ROLLRATE_K 1
 param set-default MC_ROLLRATE_P 0.4
 param set-default MC_ROLLRATE_I 0.3
@@ -52,10 +51,9 @@ param set-default IMU_GYRO_NF1_BW 10
 param set-default IMU_GYRO_DNF_EN 0
 param set-default IMU_ACCEL_CUTOFF 30
 
-# INDI stays disabled by default; enable it explicitly after takeoff.
-# Feedback timing follows the log109 baseline.
-param set-default MC_INDI_RATE_EN 0
-param set-default MPC_INDI_ACC_EN 0
+# Start each flight on the PX4 baseline. Select acceleration INDI after takeoff.
+param set MC_INDI_RATE_EN 0
+param set MPC_INDI_ACC_EN 0
 param set-default MC_INDI_R_P 12
 param set-default MC_INDI_P_P 12
 param set-default MC_INDI_Y_P 12
@@ -63,12 +61,12 @@ param set-default MC_INDI_T_DLY 0.020
 param set-default MC_J_X 0.01149
 param set-default MC_J_Y 0.01153
 param set-default MC_J_Z 0.00487
-param set-default MPC_INDI_A_SRC 1
-param set-default MPC_INDI_A_LP 8
-param set-default MPC_INDI_F_SRC 1
-param set-default MPC_INDI_F_DLY 0.035
-param set-default MPC_INDI_TR_T 1
-param set-default CA_FORCE_CUTOFF 8
+param set MPC_INDI_A_SRC 1
+param set MPC_INDI_A_LP 8
+param set MPC_INDI_F_SRC 1
+param set MPC_INDI_F_DLY 0.035
+param set MPC_INDI_TR_T 1
+param set CA_FORCE_CUTOFF 8
 param set-default CA_TORQ_CUTOFF 8
 
 # Position/velocity control and force scaling.
@@ -92,27 +90,31 @@ param set-default MPC_THR_MAX 1
 param set-default MPC_THR_XY_MARG 0.3
 param set-default THR_MDL_FAC 1
 
-# Independent horizontal/vertical presets shared by all three DF4 simulators.
+# Fixed geometry and phase rates for the four Orbit course trajectories.
 # MC_ORBIT_SHAPE: 0=horizontal circle, 1=horizontal figure eight,
 # 2=vertical circle, 3=vertical figure eight. Exit and re-enter Orbit to switch.
-param set-default MC_ORBIT_EN 0
-param set-default MC_ORBIT_SHAPE 1
-param set-default MC_HCIRC_AX 4.5
-param set-default MC_HCIRC_AY 4.5
-param set-default MC_HCIRC_OMEGA 0.6
-param set-default MC_CIRC_ACC 5
-param set-default MC_HF8_AX 4.5
-param set-default MC_HF8_AY 4.5
-param set-default MC_HF8_OMEGA 0.3
-param set-default MC_F8_HDG 90
-param set-default MC_F8_ACC 10
-param set-default MC_VCIRC_AX 2
-param set-default MC_VCIRC_AZ 2
-param set-default MC_VCIRC_OMEGA 0.4
-param set-default MC_VF8_AX 2
-param set-default MC_VF8_AZ 2
-param set-default MC_VF8_OMEGA 0.25
-param set-default MC_ORB_OM_TIME 0
+param set MC_ORBIT_EN 0
+param set MC_ORBIT_SHAPE 0
+param set MC_ORBIT_SRC 1
+param set MC_ORBIT_YAW_MOD 1
+param set MC_ORB_OM_TIME 0
+param set MC_ORBIT_RAD_MAX 5
+param set MC_HCIRC_AX 4.5
+param set MC_HCIRC_AY 4.5
+param set MC_HCIRC_OMEGA 0.30
+param set MC_CIRC_ACC 5
+param set MC_HF8_AX 4.5
+param set MC_HF8_AY 4.5
+param set MC_HF8_AZ 0
+param set MC_HF8_OMEGA 0.30
+param set MC_F8_HDG 90
+param set MC_F8_ACC 10
+param set MC_VCIRC_AX 2
+param set MC_VCIRC_AZ 2
+param set MC_VCIRC_OMEGA 0.40
+param set MC_VF8_AX 2
+param set MC_VF8_AZ 2
+param set MC_VF8_OMEGA 0.25
 
 # Trajectory limits; the experiment may override the path, not the controller.
 param set-default MPC_VEL_MANUAL 6
@@ -133,8 +135,8 @@ param set-default MPC_YAWRAUTO_ACC 180
 param set-default MPC_YAWRAUTO_MAX 90
 param set-default MPC_LAND_SPEED 0.6
 
-# Use constrained WLS with the existing physical effectiveness model.
-param set-default CA_METHOD 7
+# Both course trials use pseudo-inverse allocation.
+param set CA_METHOD 0
 param set-default CA_ROTOR0_CT 30
 # Physical WLS factors W_z=I, W_mu=I (thrust in N, vane angles in rad).
 # With the current block-diagonal model, divide the motor cost by 30^2
@@ -152,7 +154,7 @@ param set-default CA_WLS_Y_W 0.78694933
 
 # Local OM-MPC grid and weights. The larger body-rate penalty accommodates
 # DF4 actuator dynamics; MPC and its middle layer are enabled only on request.
-param set-default MPC_EN 0
+param set MPC_EN 0
 param set-default MPC_UPD_MODE 50
 param set-default MPC_N 15
 param set-default MPC_DT 0.05
@@ -184,11 +186,7 @@ param set-default CA_AIRFRAME 16 # matrix 0: physical force, matrix 1: physical 
 
 param set-default RTL_RETURN_ALT 2.5
 param set-default RTL_DESCEND_ALT 2.5
-
-# OM-MPC uses the analytic parameter trajectory with a fixed initial heading.
-# Orbit and MPC remain disabled until explicitly requested.
-param set-default MC_ORBIT_SRC 1
-param set-default MC_ORBIT_YAW_MOD 1
+param set MIS_TAKEOFF_ALT 6
 
 param set-default CA_ROTOR_COUNT 1
 param set-default CA_ROTOR0_AX 0
@@ -233,7 +231,7 @@ param set-default MPC_ACCINDI_K_P 3.6
 # Keep this separate from the vane aerodynamic forces/moments below.
 # Low-speed effective hull drag fitted to flight logs 108/109.
 # Like the Gazebo DF4 hull force, it acts at the vehicle centre of mass.
-param set-default SIH_KDV 0.9
+param set SIH_KDV 0.9
 param set-default SIH_KDW 0.003
 
 # Approximate the 8-20 Hz flight-log feedback noise floor at 250 Hz.
@@ -256,7 +254,7 @@ param set-default SENS_GPS1_DELAY 0
 param set SIH_VEHICLE_TYPE 6
 
 # Match the current ductedfan4 Gazebo/airframe rigid-body model.
-param set-default SIH_MASS 1.56
+param set SIH_MASS 1.56
 param set-default SIH_IXX 0.01149
 param set-default SIH_IYY 0.01153
 param set-default SIH_IZZ 0.00487
@@ -281,8 +279,10 @@ param set-default SIH_SV_TAU 0.01
 # F/(m*a_cap): 3/3/10%; tau/(J*alpha_cap): 5/5/3%, XYZ/RPY.
 # Vertical a_cap is the smaller upward/downward thrust reserve; see the
 # hover_indi6_authority report for physical limits and FRD/FLU conversion.
-# SIH_DIST_EN=0 disables loads; enabling starts one 1000 s window immediately.
-param set-default SIH_DIST_EN 0
+# The course uses a steady east wind. The time-window loads start disabled.
+param set SIH_WIND_N 0
+param set SIH_WIND_E 5
+param set SIH_DIST_EN 0
 param set-default SIH_DIST_START 0
 param set-default SIH_DIST_DUR 1000
 param set-default SIH_DF_BX 0
@@ -317,10 +317,6 @@ param set-default MPC_DFB_GAIN 0.75
 
 # MPC and middle-layer configuration
 param set-default MPC_TAKEOVER_T 1
-
-# SIH-validated reference trajectory
-param set-default MC_ORBIT_RAD_MAX 5
-param set-default MC_HF8_AZ 1
 
 # Sampling/filter setup and enforced single EKF
 param set-default IMU_INTEG_RATE 250
