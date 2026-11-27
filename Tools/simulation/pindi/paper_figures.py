@@ -4,6 +4,7 @@
 import argparse
 import csv
 from pathlib import Path
+import re
 
 import matplotlib
 matplotlib.use("Agg")
@@ -229,11 +230,26 @@ def exp2(run, archive, output, count, published):
 
 
 def flight_log(directory):
-    path, = directory.glob("rootfs/log/*/*.ulg")
-    return read_log(path)
+    flat_log = directory.with_name(directory.name + ".ulg")
+    if flat_log.is_file():
+        return read_log(flat_log)
+    logs = list(directory.glob("rootfs/log/*/*.ulg"))
+    if len(logs) != 1:
+        raise ValueError(f"Expected {flat_log} or one ULog in {directory / 'rootfs/log'}, found {len(logs)}")
+    return read_log(logs[0])
 
 
-def model_load_time(directory):
+def model_load_time(directory, log=None):
+    if log is not None:
+        for message in log.logged_messages:
+            match = re.search(r"PINDI disturbance clock starts at ([\d.]+) s", message.message)
+            if match:
+                return float(match[1])
+        if (not directory.is_dir() and log.initial_parameters.get("SYS_AUTOSTART") == 22018
+                and log.initial_parameters.get("SIH_DIST_EN") == 1):
+            # Archived SIH sweeps enabled the timer on the first 250 Hz step,
+            # before the ULog writer started recording text messages.
+            return 0.004
     return disturbance_origin(directory)
 
 
