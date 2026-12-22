@@ -1,8 +1,9 @@
-uint32 MESSAGE_VERSION = 1
+uint32 MESSAGE_VERSION = 2
 
 uint64 timestamp		# time since system start (microseconds)
 
 float32 yaw_sp_move_rate	# rad/s (commanded by user)
+float32 hopf_phase_rate		# rad/s about q_d's third axis during manual PHF rate control, 0 when inactive
 
 # For quaternion-based attitude control
 float32[4] q_d			# Desired quaternion for quaternion control

@@ -49,6 +49,7 @@
 #include <lib/ringbuffer/TimestampedRingBuffer.hpp>
 #include <lib/slew_rate/SlewRate.hpp>
 #include <lib/slew_rate/SlewRateYaw.hpp>
+#include <lib/sticks/Sticks.hpp>
 #include <lib/systemlib/mavlink_log.h>
 #include <lib/controllib/IndiFlightState.hpp>
 #include <px4_platform_common/px4_config.h>
@@ -66,6 +67,7 @@
 #include <uORB/SubscriptionCallback.hpp>
 #include <uORB/topics/acceleration_indi_status.h>
 #include <uORB/topics/allocation_value.h>
+#include <uORB/topics/hopf_phase_setpoint.h>
 #include <uORB/topics/hover_thrust_estimate.h>
 #include <uORB/topics/parameter_update.h>
 #include <uORB/topics/rc_channels.h>
@@ -129,6 +131,7 @@ private:
 	uORB::SubscriptionInterval _parameter_update_sub{ORB_ID(parameter_update), 1_s};
 
 	uORB::Subscription _allocation_value_sub{ORB_ID(allocation_value), 0};
+	uORB::Subscription _hopf_phase_setpoint_sub{ORB_ID(hopf_phase_setpoint)};
 	uORB::Subscription _hover_thrust_estimate_sub{ORB_ID(hover_thrust_estimate)};
 	uORB::Subscription _rc_channels_sub{ORB_ID(rc_channels)};
 	uORB::Subscription _trajectory_setpoint_sub{ORB_ID(trajectory_setpoint)};
@@ -141,9 +144,12 @@ private:
 
 	hrt_abstime _time_stamp_last_loop{0};		/**< time stamp of last loop iteration */
 	hrt_abstime _time_position_control_enabled{0};
+	hrt_abstime _time_velocity_heading_disabled{0};
+	hrt_abstime _time_offboard_enabled{0};
 
 	trajectory_setpoint_s _setpoint{PositionControl::empty_trajectory_setpoint};
 	trajectory_setpoint_s _last_valid_setpoint{PositionControl::empty_trajectory_setpoint};
+	hopf_phase_setpoint_s _hopf_phase_setpoint{};
 	bool _indi_capable{false};
 	float _indi_inverse_mass{0.f};
 	float _indi_hover_thrust{NAN};
@@ -162,6 +168,7 @@ private:
 	uint64_t _indi_delayed_force_timestamp{0};
 	matrix::Vector3f _indi_undelayed_thrust_acceleration{NAN, NAN, NAN};
 	rc_channels_s _rc_channels{};
+	Sticks _sticks{this};
 	vehicle_attitude_s _vehicle_attitude{};
 	vehicle_acceleration_s _vehicle_acceleration{};
 	vehicle_control_mode_s _vehicle_control_mode{};
@@ -206,6 +213,12 @@ private:
 		(ParamFloat<px4::params::MPC_TILTMAX_AIR>)  _param_mpc_tiltmax_air,
 		(ParamFloat<px4::params::MPC_THR_HOVER>)    _param_mpc_thr_hover,
 		(ParamBool<px4::params::MPC_ACC_DECOUPLE>)  _param_mpc_acc_decouple,
+
+		(ParamInt<px4::params::MPC_ATT_CONSTR>)    _param_mpc_att_constr,
+		(ParamInt<px4::params::MPC_HEAD_SRC>)      _param_mpc_head_src,
+		(ParamFloat<px4::params::MPC_HOPF_PHI>)    _param_mpc_hopf_phi,
+		(ParamBool<px4::params::MPC_HOPF_YAW>)     _param_mpc_hopf_yaw,
+		(ParamFloat<px4::params::MPC_VP_VMIN>)     _param_mpc_vp_vmin,
 
 		(ParamFloat<px4::params::MPC_VEL_LP>)       _param_mpc_vel_lp,
 		(ParamFloat<px4::params::MPC_VEL_NF_FRQ>)   _param_mpc_vel_nf_frq,

@@ -2,6 +2,139 @@ module_name: mc_pos_control
 parameters:
 - group: Multicopter Position Control
   definitions:
+    MPC_ATT_CONSTR:
+      description:
+        short: Attitude construction from position-control thrust
+        long: |-
+          Selects how the position controller completes the commanded attitude
+          after setting the thrust axis. This selection is independent of MC_ATT_ERR_MODE.
+
+          YCM and VPMR use the component of reference velocity perpendicular to
+          the commanded thrust axis. If it is below MPC_VP_VMIN or invalid, they
+          reconstruct attitude from the current thrust direction and the last
+          valid commanded yaw. During takeoff and before the first valid
+          projection with defined yaw, they use the position controller's yaw
+          setpoint.
+
+          In manual position control, yaw stick input takes priority over a
+          velocity-derived heading or phase. After PX4 locks yaw on stick
+          release, keep the pilot's yaw while the horizontal sticks are centered.
+          Resume velocity-derived heading or phase when the pilot commands
+          translation and the reference direction is valid.
+
+          With velocity-derived heading, Position and Position Slow interpret
+          horizontal stick inputs in the heading at the start of the input.
+          Centering the horizontal sticks or moving the yaw stick releases that
+          heading reference.
+      type: enum
+      default: 0
+      min: 0
+      max: 6
+      values:
+        0: PX4 oblique projection (OBP)
+        1: Orthogonal projection (OP)
+        2: Side-axis projection (SP)
+        3: Prescribed-phase Hopf fibration (PHF)
+        4: Heading-plane minimum rotation (HPMR)
+        5: Yaw compensation mapping (YCM)
+        6: Velocity-plane minimum rotation (VPMR)
+    MPC_VP_VMIN:
+      description:
+        short: Minimum reference speed for a velocity-derived direction
+        long: |-
+          Applies to the incoming trajectory velocity setpoint. For OBP, OP,
+          SP, PHF and HPMR (MPC_ATT_CONSTR=0 through 4) with MPC_HEAD_SRC=1,
+          check the magnitude of the horizontal reference velocity before
+          updating the heading or PHF phase. Below the threshold, hold the
+          last valid velocity angle, or use the yaw setpoint (MPC_HOPF_PHI
+          for PHF) if no valid angle is available yet.
+
+          For YCM and VPMR (MPC_ATT_CONSTR=5 or 6), regardless of MPC_HEAD_SRC,
+          check the magnitude of the reference velocity projected onto the
+          plane perpendicular to the commanded thrust axis. Below the threshold,
+          hold the last valid commanded yaw and use the current thrust direction.
+          Before a valid projection with defined yaw is available, use the yaw setpoint.
+
+          This threshold is evaluated only after the takeoff ramp, outside
+          automatic takeoff, and without ground contact. A value of 0 retains
+          the numerical checks for undefined directions.
+      type: float
+      default: 0.3
+      min: 0.0
+      unit: m/s
+      decimal: 2
+      increment: 0.05
+    MPC_HEAD_SRC:
+      description:
+        short: Heading or phase source for OP, SP, OBP, HPMR and PHF
+        long: |-
+          With MPC_HEAD_SRC=0, OBP, OP, SP and HPMR use the position controller's
+          yaw setpoint. PHF (MPC_ATT_CONSTR=3) uses MPC_HOPF_PHI when MPC_HOPF_YAW=0
+          and follows the position controller's yaw setpoint when MPC_HOPF_YAW=1.
+
+          With MPC_HEAD_SRC=1, these five methods use the horizontal reference
+          velocity angle as heading or PHF phase when the horizontal reference
+          speed reaches MPC_VP_VMIN. Below that speed, hold the last valid angle.
+          Before the first valid angle, PHF uses MPC_HOPF_PHI and the other
+          methods use the yaw setpoint. During takeoff or ground contact, the
+          velocity angle is ignored. HPMR uses the selected heading to define
+          its heading plane and select the attitude closest to the estimate.
+          YCM and VPMR always use the three-dimensional reference velocity.
+
+          In manual Position control, switching from 1 to 0 relocks yaw at the
+          current heading when the yaw stick is centered. Active yaw stick
+          input continues to control yaw until release. When switching PHF
+          back to independent phase in flight, the manual phase starts from the
+          last commanded attitude whenever its north-pole phase is defined.
+      type: enum
+      default: 0
+      min: 0
+      max: 1
+      values:
+        0: Prescribed heading or phase
+        1: Horizontal reference velocity
+    MPC_HOPF_YAW:
+      description:
+        short: Use the yaw setpoint as PHF phase
+        long: |-
+          Applies only when MPC_ATT_CONSTR=3 (PHF) and MPC_HEAD_SRC=0.
+          Set to 0 for independent phase control, or to 1 to use the numerical
+          value of the position controller's yaw setpoint as the phase.
+          This includes trajectory_setpoint.yaw from an external source.
+          If yaw is unset, the position controller uses the estimated heading.
+
+          With an independent phase, Position and Position Slow use the
+          filtered yaw stick as a phase-rate command about the commanded third
+          axis. During the turn, PHF follows the measured attitude after
+          aligning it with the commanded thrust axis. Centering the stick
+          holds that phase after the rate command has decayed.
+          Trajectory Offboard may publish hopf_phase_setpoint in radians.
+
+          With MPC_HEAD_SRC=1, PHF uses the horizontal reference velocity angle
+          and holds it when the direction becomes undefined. MPC_HOPF_PHI is
+          used until the first valid velocity angle, regardless of MPC_HOPF_YAW.
+      type: boolean
+      default: 0
+    MPC_HOPF_PHI:
+      description:
+        short: Prescribed phase for PHF
+        long: |-
+          Phase around the commanded body z-axis relative to the north-pole
+          section. Applies only when MPC_ATT_CONSTR=3 (PHF).
+          With MPC_HEAD_SRC=0 and MPC_HOPF_YAW=0, this is the preset phase.
+          It initializes the manual phase and is used if there is no
+          independent phase setpoint in the active Offboard session.
+          With MPC_HEAD_SRC=1, this is the initial phase until a valid horizontal
+          reference velocity angle is available. During a subsequent stop, PHF
+          retains the last valid velocity angle.
+          At the opposite pole, project the previous commanded nose onto the new thrust-normal plane.
+      type: float
+      default: 0.0
+      min: -180
+      max: 180
+      unit: deg
+      decimal: 1
+      increment: 1
     MPC_THR_HOVER:
       description:
         short: Vertical thrust required to hover

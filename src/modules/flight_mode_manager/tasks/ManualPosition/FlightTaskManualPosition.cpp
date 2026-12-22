@@ -92,7 +92,7 @@ void FlightTaskManualPosition::_scaleSticks()
 	Vector2f vel_sp_xy = stick_xy * velocity_scale;
 
 	// Rotate setpoint into local frame
-	Sticks::rotateIntoHeadingFrameXY(vel_sp_xy, _yaw, _yaw_setpoint);
+	Sticks::rotateIntoHeadingFrameXY(vel_sp_xy, _yaw, _horizontalStickHeading(stick_xy));
 
 	_velocity_setpoint.xy() = vel_sp_xy;
 }
@@ -131,7 +131,7 @@ void FlightTaskManualPosition::_updateSetpoints()
 
 	_weathervane.update();
 
-	if (_weathervane.isActive()) {
+	if (_weathervane.isActive() && !_usesIndependentPhfPhase()) {
 		_yaw_setpoint = NAN;
 
 		// only enable the weathervane to change the yawrate when position lock is active (and thus the pos. sp. aren't NAN)

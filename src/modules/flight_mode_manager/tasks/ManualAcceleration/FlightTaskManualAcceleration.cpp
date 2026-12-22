@@ -86,7 +86,8 @@ bool FlightTaskManualAcceleration::update()
 		_stick_acceleration_xy.setVelocityConstraint(vehicle_local_pos.vxy_max);
 	}
 
-	_stick_acceleration_xy.generateSetpoints(_sticks.getPitchRollExpo(), _yaw, _yaw_setpoint, _position,
+	const Vector2f stick_xy = _sticks.getPitchRollExpo();
+	_stick_acceleration_xy.generateSetpoints(stick_xy, _yaw, _horizontalStickHeading(stick_xy), _position,
 			_velocity_setpoint_feedback.xy(), _deltatime);
 	_stick_acceleration_xy.getSetpoints(_position_setpoint, _velocity_setpoint, _acceleration_setpoint);
 
@@ -95,7 +96,7 @@ bool FlightTaskManualAcceleration::update()
 	// check if an external yaw handler is active and if yes, let it update the yaw setpoints
 	_weathervane.update();
 
-	if (_weathervane.isActive()) {
+	if (_weathervane.isActive() && !_usesIndependentPhfPhase()) {
 		_yaw_setpoint = NAN;
 
 		// only enable the weathervane to change the yawrate when position lock is active (and thus the pos. sp. are NAN)

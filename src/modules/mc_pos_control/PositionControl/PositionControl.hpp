@@ -39,6 +39,7 @@
 
 #pragma once
 
+#include "AttitudeConstruction.hpp"
 #include <lib/mathlib/mathlib.h>
 #include <matrix/matrix/math.hpp>
 #include <uORB/topics/trajectory_setpoint.h>
@@ -153,6 +154,14 @@ public:
 	 */
 	void setInputSetpoint(const trajectory_setpoint_s &setpoint);
 
+	void setAttitudeConstruction(int method, bool heading_from_velocity, float phase, bool phf_follow_yaw = false,
+				     float velocity_direction_min_speed = ControlMath::AttitudeConstruction::DEFAULT_VELOCITY_DIRECTION_MIN_SPEED)
+	{
+		_attitude_construction.configure(method, heading_from_velocity, phase, phf_follow_yaw, velocity_direction_min_speed);
+	}
+
+	void resetAttitudeConstruction(float delta_heading = NAN) { _attitude_construction.reset(delta_heading); }
+
 	/**
 	 * Apply P-position and PID-velocity controller that updates the member
 	 * thrust, yaw- and yawspeed-setpoints.
@@ -191,8 +200,16 @@ public:
 	 * This attitude setpoint was generated from the resulting acceleration setpoint after position and velocity control.
 	 * It needs to be executed by the attitude controller to achieve velocity and position tracking.
 	 * @param attitude_setpoint reference to struct to fill up
+	 * @param velocity_heading_enabled whether velocity-derived directions are allowed
+	 * @param manual_input pilot intent from the manual sticks after deadzone
+	 * @param manual_phase_control enable independent PHF phase control by the pilot
+	 * @param explicit_phase optional phase from an external source in radians
 	 */
-	void getAttitudeSetpoint(vehicle_attitude_setpoint_s &attitude_setpoint) const;
+	void getAttitudeSetpoint(vehicle_attitude_setpoint_s &attitude_setpoint,
+				 const matrix::Quatf &current_attitude = {}, bool velocity_heading_enabled = true,
+				 ControlMath::AttitudeConstruction::ManualInput manual_input =
+					 ControlMath::AttitudeConstruction::ManualInput::Unavailable,
+				 bool manual_phase_control = false, float explicit_phase = NAN);
 
 	bool accelerationIndiActive() const { return _acceleration_indi_active; }
 
@@ -260,8 +277,10 @@ private:
 	// Setpoints
 	matrix::Vector3f _pos_sp; /**< desired position */
 	matrix::Vector3f _vel_sp; /**< desired velocity */
+	matrix::Vector3f _velocity_reference{NAN, NAN, NAN}; ///< trajectory velocity before position feedback
 	matrix::Vector3f _acc_sp; /**< desired acceleration */
 	matrix::Vector3f _thr_sp; /**< desired thrust */
 	float _yaw_sp{}; /**< desired heading */
 	float _yawspeed_sp{}; /** desired yaw-speed */
+	ControlMath::AttitudeConstruction _attitude_construction;
 };

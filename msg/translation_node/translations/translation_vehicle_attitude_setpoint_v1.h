@@ -6,14 +6,14 @@
 
 // Translate VehicleAttitudeSetpoint v0 <--> v1
 #include <px4_msgs_old/msg/vehicle_attitude_setpoint_v0.hpp>
-#include <px4_msgs/msg/vehicle_attitude_setpoint.hpp>
+#include <px4_msgs_old/msg/vehicle_attitude_setpoint_v1.hpp>
 
 class VehicleAttitudeSetpointV1Translation {
 public:
 	using MessageOlder = px4_msgs_old::msg::VehicleAttitudeSetpointV0;
 	static_assert(MessageOlder::MESSAGE_VERSION == 0);
 
-	using MessageNewer = px4_msgs::msg::VehicleAttitudeSetpoint;
+	using MessageNewer = px4_msgs_old::msg::VehicleAttitudeSetpointV1;
 	static_assert(MessageNewer::MESSAGE_VERSION == 1);
 
 	static constexpr const char* kTopic = "fmu/in/vehicle_attitude_setpoint";

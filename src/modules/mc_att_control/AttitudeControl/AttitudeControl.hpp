@@ -61,7 +61,7 @@ public:
 	 * Set proportional attitude control gain
 	 * @param proportional_gain 3D vector containing gains for roll, pitch, yaw
 	 * @param yaw_weight A fraction [0,1] deprioritizing yaw compared to roll and pitch
-	 *                   for the tilt/yaw-decomposed error modes only.
+	 *                   for the default error mode.
 	 */
 	void setProportionalGain(const matrix::Vector3f &proportional_gain, const float yaw_weight);
 
@@ -87,12 +87,10 @@ public:
 	 *    error scale n * theta.
 	 * 4: Full DCM vee-map error, Lee et al. 2010 style,
 	 *    error scale n * sin(theta).
-	 * 5: Tal and Karaman incremental attitude command error,
-	 *    error scale n * theta.
-	 * 6: Tilt-prioritized quaternion error, Brescianini and D'Andrea 2020 / Sun et al. 2022 style,
-	 *    error scale 2 * n * sin(theta / 2).
-	 * 7: Tilt-torsion SO(3) logarithm-map error, Yu et al. 2015 style,
-	 *    error scale n * theta.
+	 * 5: Tilt-prioritized quaternion error, Brescianini and D'Andrea 2020 / Sun et al. 2022 style,
+	 *    separate half-angle tilt and yaw terms.
+	 * 6: Yu et al. 2015 two-stage tracking, with Log feedback to the reduced target
+	 *    first and to the full target once the thrust axes are aligned.
 	 */
 	void setAttitudeErrorMode(int mode);
 
@@ -107,8 +105,10 @@ public:
 	 * @param qd desired vehicle attitude setpoint
 	 * @param yawspeed_setpoint [rad/s] yaw feed forward angular rate in world frame
 	 * @param dt [s] time since previous setpoint
+	 * @param hopf_phase_rate [rad/s] manual phase rate about the desired third axis
 	 */
-	void setAttitudeSetpoint(const matrix::Quatf &qd, const float yawspeed_setpoint, const float dt = -1.f);
+	void setAttitudeSetpoint(const matrix::Quatf &qd, float yawspeed_setpoint, float dt = -1.f,
+				 float hopf_phase_rate = 0.f);
 
 	/**
 	 * Adjust last known attitude setpoint by a delta rotation
@@ -122,7 +122,7 @@ public:
 	 * @param q estimation of the current vehicle attitude unit quaternion
 	 * @return [rad/s] body frame 3D angular rate setpoint vector to be executed by the rate controller
 	 */
-	matrix::Vector3f update(const matrix::Quatf &q) const;
+	matrix::Vector3f update(const matrix::Quatf &q);
 
 	/**
 	 * Attitude state of the reference model
@@ -136,7 +136,7 @@ private:
 	 * @param yawspeed_setpoint [rad/s] yaw feed forward angular rate in world frame
 	 * @param dt [s] time since previous setpoint (> 0)
 	 */
-	void propagateReferenceModel(const matrix::Quatf &qd, const float yawspeed_setpoint, const float dt);
+	void propagateReferenceModel(const matrix::Quatf &qd, float yawspeed_setpoint, float dt);
 
 	enum AttitudeErrorMode {
 		ATTITUDE_ERROR_DEFAULT = 0,
@@ -144,9 +144,8 @@ private:
 		ATTITUDE_ERROR_QUATERNION_LOG = 2,
 		ATTITUDE_ERROR_DCM_LOG = 3,
 		ATTITUDE_ERROR_DCM_VEE = 4,
-		ATTITUDE_ERROR_EZRA_TAL = 5,
-		ATTITUDE_ERROR_TILT_PRIORITIZED = 6,
-		ATTITUDE_ERROR_TILT_TORSION = 7,
+		ATTITUDE_ERROR_TILT_PRIORITIZED = 5,
+		ATTITUDE_ERROR_TILT_TORSION = 6,
 	};
 
 	matrix::Vector3f calculateAttitudeErrorDefault(const matrix::Quatf &q, matrix::Quatf qd) const;
@@ -154,22 +153,22 @@ private:
 	matrix::Vector3f calculateAttitudeErrorQuaternionLog(const matrix::Quatf &q, const matrix::Quatf &qd) const;
 	matrix::Vector3f calculateAttitudeErrorDcmLog(const matrix::Quatf &q, const matrix::Quatf &qd) const;
 	matrix::Vector3f calculateAttitudeErrorDcmVee(const matrix::Quatf &q, const matrix::Quatf &qd) const;
-	matrix::Vector3f calculateAttitudeErrorEzraTal(const matrix::Quatf &q, const matrix::Quatf &qd) const;
 	matrix::Vector3f calculateAttitudeErrorTiltPrioritized(const matrix::Quatf &q, const matrix::Quatf &qd) const;
-	matrix::Vector3f calculateAttitudeErrorTiltTorsion(const matrix::Quatf &q, const matrix::Quatf &qd) const;
-	matrix::Vector3f calculateAttitudeError(const matrix::Quatf &q, const matrix::Quatf &qd) const;
-	bool usesYawWeight() const;
+	matrix::Vector3f calculateAttitudeErrorTiltTorsion(const matrix::Quatf &q_rel);
+	matrix::Vector3f calculateAttitudeError(const matrix::Quatf &q, const matrix::Quatf &q_rel);
 	void updateProportionalGain();
 
 	matrix::Vector3f _proportional_gain_unscaled;
 	matrix::Vector3f _proportional_gain;
 	matrix::Vector3f _rate_limit;
-	float _yaw_w{0.f}; ///< yaw weight [0,1] to deprioritize compared to roll and pitch
+	float _yaw_w{0.f}; ///< yaw weight [0,1] for the default error mode
 	int _attitude_error_mode{ATTITUDE_ERROR_DEFAULT}; ///< selected attitude error calculation mode
+	bool _yu_torsion_active{false}; ///< track the full target once the thrust axes are aligned
 
 	matrix::Quatf _q_ref;                  ///< reference attitude tracked by the 2nd-order ref model
 	matrix::Vector3f _omega_correction;    ///< error-driven correction (2nd-order state); reference rate = _omega_correction + _omega_command
 	matrix::Vector3f _omega_command;       ///< commanded (analytical) reference rate; exempt from the feedforward limit
+	matrix::Vector3f _phase_rate_command;  ///< manual phase rate in the reference body frame
 	bool _ref_initialized{false};
 
 	float _omega_n{50.f};                  ///< ref-model natural frequency [rad/s]

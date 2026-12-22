@@ -60,6 +60,11 @@ bool FlightTaskManualAltitude::activate(const trajectory_setpoint_s &last_setpoi
 {
 	bool ret = FlightTask::activate(last_setpoint);
 	_yaw_setpoint = NAN;
+	_horizontal_stick_heading = NAN;
+#if defined(CONFIG_MODULES_MC_POS_CONTROL)
+	_param_mpc_head_src.update();
+	_heading_from_velocity = _param_mpc_head_src.get() == 1;
+#endif
 	_yawspeed_setpoint = 0.f;
 	_acceleration_setpoint = Vector3f(0.f, 0.f, NAN); // altitude is controlled from position/velocity
 	_position_setpoint(2) = _position(2);
@@ -269,6 +274,10 @@ void FlightTaskManualAltitude::_ekfResetHandlerHeading(float delta_psi)
 		_yaw_setpoint = wrap_pi(_yaw_setpoint + delta_psi);
 	}
 
+	if (PX4_ISFINITE(_horizontal_stick_heading)) {
+		_horizontal_stick_heading = wrap_pi(_horizontal_stick_heading + delta_psi);
+	}
+
 	_stick_yaw.ekfResetHandler(delta_psi);
 }
 
@@ -292,6 +301,35 @@ void FlightTaskManualAltitude::_updateYawSetpoint()
 				       _unaided_yaw);
 }
 
+float FlightTaskManualAltitude::_horizontalStickHeading(const Vector2f &stick_xy)
+{
+#if defined(CONFIG_MODULES_MC_POS_CONTROL)
+	const int construction = _param_mpc_att_constr.get();
+	const bool velocity_heading = _heading_from_velocity || construction == 5 || construction == 6;
+
+	if (velocity_heading && stick_xy.norm_squared() > FLT_EPSILON && fabsf(_sticks.getYawExpo()) <= FLT_EPSILON) {
+		// Keep the direction chosen by the pilot independent of automatic yaw during this stick input.
+		if (!PX4_ISFINITE(_horizontal_stick_heading)) {
+			_horizontal_stick_heading = _yaw;
+		}
+
+		return _horizontal_stick_heading;
+	}
+#endif
+
+	_horizontal_stick_heading = NAN;
+	return _yaw_setpoint;
+}
+
+bool FlightTaskManualAltitude::_usesIndependentPhfPhase() const
+{
+#if defined(CONFIG_MODULES_MC_POS_CONTROL)
+	return _param_mpc_att_constr.get() == 3 && !_heading_from_velocity && !_param_mpc_hopf_yaw.get();
+#else
+	return false;
+#endif
+}
+
 void FlightTaskManualAltitude::_updateXYSetpoint()
 {
 	_acceleration_setpoint.xy() = _stick_tilt_xy.generateAccelerationSetpoints(
@@ -307,6 +345,28 @@ bool FlightTaskManualAltitude::_checkTakeoff()
 bool FlightTaskManualAltitude::update()
 {
 	bool ret = FlightTask::update();
+#if defined(CONFIG_MODULES_MC_POS_CONTROL)
+	// Refresh before publishing the first setpoint after a source change.
+	_param_mpc_head_src.update();
+	const bool heading_from_velocity = _param_mpc_head_src.get() == 1;
+
+	if (_heading_from_velocity && !heading_from_velocity) {
+		_param_mpc_att_constr.update();
+		_param_mpc_hopf_yaw.update();
+		const int construction = _param_mpc_att_constr.get();
+		const bool uses_yaw = construction != 5 && construction != 6 && (construction != 3 || _param_mpc_hopf_yaw.get());
+
+		if (uses_yaw) {
+			_yaw_setpoint = NAN;
+
+			if (fabsf(_sticks.getYawExpo()) <= FLT_EPSILON) {
+				_stick_yaw.resetYawRate();
+			}
+		}
+	}
+
+	_heading_from_velocity = heading_from_velocity;
+#endif
 	_updateConstraintsFromEstimator();
 	_scaleSticks();
 	_updateSetpoints();

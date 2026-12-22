@@ -41,6 +41,7 @@
 
 #include <lib/stick_yaw/StickYaw.hpp>
 #include <lib/sticks/Sticks.hpp>
+#include <px4_platform_common/px4_config.h>
 #include "FlightTask.hpp"
 #include "StickTiltXY.hpp"
 #include <uORB/Subscription.hpp>
@@ -63,6 +64,8 @@ protected:
 	virtual void _updateYawSetpoint();
 	virtual void _updateXYSetpoint();
 	virtual void _scaleSticks(); /**< scales sticks to velocity in z */
+	float _horizontalStickHeading(const matrix::Vector2f &stick_xy);
+	bool _usesIndependentPhfPhase() const;
 	bool _checkTakeoff() override;
 	void _updateConstraintsFromEstimator();
 
@@ -93,10 +96,18 @@ protected:
 					(ParamFloat<px4::params::MPC_LAND_ALT2>) _param_mpc_land_alt2, /**< altitude below which to land with land speed */
 					(ParamFloat<px4::params::MPC_LAND_SPEED>)
 					_param_mpc_land_speed, /**< desired downwards speed when approaching the ground */
+#if defined(CONFIG_MODULES_MC_POS_CONTROL)
+					(ParamInt<px4::params::MPC_ATT_CONSTR>) _param_mpc_att_constr,
+					(ParamInt<px4::params::MPC_HEAD_SRC>) _param_mpc_head_src,
+					(ParamBool<px4::params::MPC_HOPF_YAW>) _param_mpc_hopf_yaw,
+#endif
 					(ParamFloat<px4::params::MPC_TKO_SPEED>)
 					_param_mpc_tko_speed /**< desired upwards speed when still close to the ground */
 				       )
 private:
+	float _horizontal_stick_heading{NAN};
+	bool _heading_from_velocity{false};
+
 	/**
 	 * Terrain following.
 	 * During terrain following, the position setpoint is adjusted

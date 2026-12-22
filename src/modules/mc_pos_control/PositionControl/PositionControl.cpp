@@ -104,6 +104,7 @@ void PositionControl::setInputSetpoint(const trajectory_setpoint_s &setpoint)
 {
 	_pos_sp = Vector3f(setpoint.position);
 	_vel_sp = Vector3f(setpoint.velocity);
+	_velocity_reference = _vel_sp;
 	_acc_sp = Vector3f(setpoint.acceleration);
 	_yaw_sp = setpoint.yaw;
 	_yawspeed_sp = setpoint.yawspeed;
@@ -352,8 +353,10 @@ void PositionControl::getLocalPositionSetpoint(vehicle_local_position_setpoint_s
 	_thr_sp.copyTo(local_position_setpoint.thrust);
 }
 
-void PositionControl::getAttitudeSetpoint(vehicle_attitude_setpoint_s &attitude_setpoint) const
+void PositionControl::getAttitudeSetpoint(vehicle_attitude_setpoint_s &attitude_setpoint,
+		const Quatf &current_attitude, bool velocity_heading_enabled,
+		ControlMath::AttitudeConstruction::ManualInput manual_input, bool manual_phase_control, float explicit_phase)
 {
-	ControlMath::thrustToAttitude(_thr_sp, _yaw_sp, attitude_setpoint);
-	attitude_setpoint.yaw_sp_move_rate = _yawspeed_sp;
+	_attitude_construction.update(_thr_sp, _yaw_sp, _velocity_reference, current_attitude, attitude_setpoint,
+				      velocity_heading_enabled, manual_input, _yawspeed_sp, manual_phase_control, explicit_phase);
 }

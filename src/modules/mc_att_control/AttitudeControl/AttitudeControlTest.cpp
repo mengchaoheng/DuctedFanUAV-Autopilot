@@ -156,6 +156,94 @@ TEST(AttitudeControlTest, YawWeightIgnoredForFullAttitudeError)
 	EXPECT_NEAR(rate_setpoint(2), yaw_sp * yaw_gain, 1e-4f);
 }
 
+TEST(AttitudeControlTest, SunTiltAndYawErrorIgnoresYawWeight)
+{
+	const float tilt = .6f;
+	const float torsion = .7f;
+	const Vector3f proportional_gain(4.f, 5.f, 2.8f);
+	const Quatf q_tilt(AxisAnglef(Vector3f(tilt, 0.f, 0.f)));
+	const Quatf q_torsion(AxisAnglef(Vector3f(0.f, 0.f, torsion)));
+	const Quatf qd = q_tilt * q_torsion;
+	const Vector3f sun_error(2.f * sinf(tilt / 2.f), 0.f, 2.f * sinf(torsion / 2.f));
+
+	for (float yaw_weight : {0.f, .4f, 1.f}) {
+		AttitudeControl attitude_control;
+		attitude_control.setProportionalGain(proportional_gain, yaw_weight);
+		attitude_control.setRateLimit(Vector3f(1000.f, 1000.f, 1000.f));
+		attitude_control.setAttitudeSetpoint(qd, 0.f);
+
+		attitude_control.setAttitudeErrorMode(5); // Sun tilt and yaw error
+		const Vector3f sun_rate = attitude_control.update(Quatf());
+		EXPECT_NEAR((sun_rate - sun_error.emult(proportional_gain)).norm(), 0.f, 1e-5f);
+	}
+}
+
+TEST(AttitudeControlTest, YuTwoStageSwitchesWithThrustAxisHysteresis)
+{
+	const float tilt = math::radians(30.f);
+	const float torsion = math::radians(60.f);
+	const Vector3f gains(4.f, 5.f, 2.8f);
+	const Quatf q_tilt(AxisAnglef(Vector3f(tilt, 0.f, 0.f)));
+	const Quatf q_torsion(AxisAnglef(Vector3f(0.f, 0.f, torsion)));
+	const auto current_at_tilt_error = [tilt](float degrees) {
+		return Quatf(AxisAnglef(Vector3f(tilt - math::radians(degrees), 0.f, 0.f)));
+	};
+	AttitudeControl attitude_control;
+	attitude_control.setAttitudeErrorMode(6);
+	attitude_control.setProportionalGain(gains, .4f);
+	attitude_control.setRateLimit(Vector3f(1000.f, 1000.f, 1000.f));
+	attitude_control.setAttitudeSetpoint(q_tilt * q_torsion, 0.f);
+
+	AttitudeControl full_log_control;
+	full_log_control.setAttitudeErrorMode(2);
+	full_log_control.setProportionalGain(gains, 0.f);
+	full_log_control.setRateLimit(Vector3f(1000.f, 1000.f, 1000.f));
+	full_log_control.setAttitudeSetpoint(q_tilt * q_torsion, 0.f);
+
+	const Vector3f initial_rate = attitude_control.update(Quatf());
+	EXPECT_NEAR(initial_rate(0), gains(0) * tilt, 1e-5f);
+	EXPECT_NEAR(initial_rate(1), 0.f, 1e-5f);
+	EXPECT_NEAR(initial_rate(2), 0.f, 1e-5f);
+	EXPECT_NEAR(attitude_control.update(current_at_tilt_error(5.f))(2), 0.f, 1e-5f);
+
+	const Quatf small_tilt_error = current_at_tilt_error(2.f);
+	const Vector3f torsion_stage_rate = attitude_control.update(small_tilt_error);
+	EXPECT_NEAR((torsion_stage_rate - full_log_control.update(small_tilt_error)).norm(), 0.f, 1e-5f);
+	EXPECT_GT(torsion_stage_rate(2), 0.f);
+	EXPECT_NEAR(attitude_control.update(q_tilt)(2), gains(2) * torsion, 1e-5f);
+	const Quatf tilt_error_in_hysteresis = current_at_tilt_error(5.f);
+	const Vector3f retained_torsion_rate = attitude_control.update(tilt_error_in_hysteresis);
+	EXPECT_NEAR((retained_torsion_rate - full_log_control.update(tilt_error_in_hysteresis)).norm(), 0.f, 1e-5f);
+	EXPECT_NEAR(attitude_control.update(current_at_tilt_error(7.f))(2), 0.f, 1e-5f);
+	EXPECT_NEAR(attitude_control.update(current_at_tilt_error(5.f))(2), 0.f, 1e-5f);
+}
+
+TEST(AttitudeControlTest, YuTwoStageSharesFeedforwardWithFullLog)
+{
+	const Quatf initial_target(AxisAnglef(Vector3f(.6f, 0.f, 0.f)));
+	const Quatf moving_target = initial_target * Quatf(AxisAnglef(Vector3f(0.f, .2f, 0.f)));
+	const float yaw_rate = .8f;
+	AttitudeControl yu_control;
+	yu_control.setAttitudeErrorMode(6);
+	yu_control.setProportionalGain(Vector3f(), .4f);
+	yu_control.setRateLimit(Vector3f(1000.f, 1000.f, 1000.f));
+	yu_control.setFeedForwardGain(1.f);
+	yu_control.setAttitudeSetpoint(initial_target, 0.f);
+	yu_control.setAttitudeSetpoint(moving_target, yaw_rate, .004f);
+
+	// Zero proportional gains isolate the commanded rate and model feedforward.
+	AttitudeControl full_log_control = yu_control;
+	full_log_control.setAttitudeErrorMode(2);
+
+	const Quatf current;
+	const Vector3f tilt_stage_rate = yu_control.update(current);
+	EXPECT_GT(tilt_stage_rate(2), .5f * yaw_rate);
+	EXPECT_NEAR((tilt_stage_rate - full_log_control.update(current)).norm(), 0.f, 1e-5f);
+
+	const Quatf aligned = yu_control.getReferenceAttitude();
+	EXPECT_NEAR((yu_control.update(aligned) - full_log_control.update(aligned)).norm(), 0.f, 1e-5f);
+}
+
 class AttitudeControlFeedforwardTest : public ::testing::Test
 {
 public:
@@ -201,6 +289,28 @@ TEST_F(AttitudeControlFeedforwardTest, ConstantSetpointGivesNoFeedforward)
 
 	// THEN: rate setpoint is zero — non-moving SP gives a zero model rate output
 	EXPECT_NEAR(rate_setpoint.norm(), 0.f, 1e-3f);
+}
+
+TEST_F(AttitudeControlFeedforwardTest, ManualPhaseRateFollowsDesiredThirdAxis)
+{
+	_attitude_control.setProportionalGain(Vector3f{}, 1.f);
+	const Quatf q(Eulerf(.12f, -.22f, .7f));
+	const Vector3f desired_z = Vector3f{.36f, -.16f, 1.f}.unit();
+	const Quatf q_d = Quatf(q.dcm_z(), desired_z) * q;
+	const float phase_rate = .7f;
+	const Vector3f expected_rate = q.rotateVectorInverse(desired_z) * phase_rate;
+
+	for (int i = 0; i < kSettleSteps; i++) {
+		_attitude_control.setAttitudeSetpoint(q_d, 0.f, kDt, phase_rate);
+		EXPECT_NEAR((_attitude_control.update(q) - expected_rate).norm(), 0.f, 1e-6f);
+	}
+
+	EXPECT_NEAR(fabsf(q_d.dot(_attitude_control.getReferenceAttitude())), 1.f, 1e-6f);
+
+	const Quatf q_held = q_d * Quatf(Eulerf(0.f, 0.f, .2f));
+	_attitude_control.setAttitudeSetpoint(q_held, 0.f, kDt);
+	EXPECT_NEAR(fabsf(q_held.dot(_attitude_control.getReferenceAttitude())), 1.f, 1e-6f);
+	EXPECT_NEAR(_attitude_control.update(q_held).norm(), 0.f, 1e-6f);
 }
 
 TEST_F(AttitudeControlFeedforwardTest, RollRampProducesRollFeedforward)

@@ -44,11 +44,9 @@ parameters:
           in yaw compared to the other axes and it makes sense because yaw is not critical for
           stable hovering or 3D navigation.
 
-          For yaw control tuning use MC_YAW_P. This ratio has no impact on the yaw gain.
+          For small-angle yaw control tuning use MC_YAW_P.
 
-          MC_YAW_WEIGHT applies only to the yaw-decomposed attitude-error modes: 0
-          (PX4 default), 6 (tilt-prioritized), and 7 (tilt-torsion). Full-attitude
-          error modes 1 through 5 ignore it; use MC_YAW_WEIGHT=1 with these modes.
+          This parameter applies only to attitude error mode 0 (PX4 default).
       type: float
       default: 0.4
       min: 0.0
@@ -71,24 +69,21 @@ parameters:
 
           4: Full DCM vee-map error. This uses 0.5*(R^T*Rd - Rd^T*R).vee(), corresponding to the Lee et al. geometric attitude error with PX4 body-rate sign convention. Error scale: n*sin(theta).
 
-          5: Tal and Karaman incremental attitude command error. This constructs the incremental attitude command from the current attitude to the desired thrust direction and yaw reference. Error scale: n*theta.
+          5: Tilt-prioritized quaternion error. This uses the Brescianini and D'Andrea / Sun et al. split into reduced-attitude and yaw errors, adapted to the PX4 convention qe = q^(-1) * qd. Error scale: 2*n*sin(theta/2) for each component.
 
-          6: Tilt-prioritized quaternion error. This uses the Brescianini and D'Andrea / Sun et al. split into reduced-attitude and yaw errors, adapted to the PX4 convention qe = q^(-1) * qd. Error scale: 2*n*sin(theta/2).
-
-          7: Tilt-torsion SO(3) logarithm-map error. This uses the Yu et al. tilt-torsion decomposition with Re = R^T * Rd, computes tilt and torsion errors separately, and applies yaw weighting to torsion. Error scale: n*theta.
+          6: Tilt-torsion SO(3) logarithm-map error. This uses Yu et al. two-stage tracking with Re = R^T * Rd. Use the shortest tilt error until the thrust-axis error is at most 3 degrees, then use full attitude Log feedback. Return to tilt feedback above 6 degrees. Error scale: n*theta in both stages.
       type: enum
       default: 0
       min: 0
-      max: 7
+      max: 6
       values:
         0: PX4 default reduced attitude with yaw weighting
         1: Full quaternion imaginary-vector error
         2: Full quaternion logarithm-map error
         3: Full DCM logarithm-map error
         4: Full DCM vee-map error
-        5: Tal and Karaman incremental attitude command error
-        6: Tilt-prioritized quaternion error
-        7: Tilt-torsion SO(3) logarithm-map error
+        5: Tilt-prioritized quaternion error
+        6: Yu two-stage tilt-torsion tracking
     MC_ROLLRATE_MAX:
       description:
         short: Max roll rate

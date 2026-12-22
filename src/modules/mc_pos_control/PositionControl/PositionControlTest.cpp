@@ -80,12 +80,14 @@ public:
 		_position_control.setHoverThrust(.5f);
 	}
 
-	bool runController()
+	bool runController(ControlMath::AttitudeConstruction::ManualInput manual_input =
+				   ControlMath::AttitudeConstruction::ManualInput::Unavailable, bool manual_phase_control = false,
+				   const Quatf &current_attitude = {})
 	{
 		_position_control.setInputSetpoint(_input_setpoint);
 		const bool ret = _position_control.update(.1f);
 		_position_control.getLocalPositionSetpoint(_output_setpoint);
-		_position_control.getAttitudeSetpoint(_attitude);
+		_position_control.getAttitudeSetpoint(_attitude, current_attitude, true, manual_input, manual_phase_control);
 		return ret;
 	}
 
@@ -114,6 +116,117 @@ public:
 		EXPECT_GT(body_z(2), 0.f);
 	}
 };
+
+TEST_F(PositionControlBasicTest, HeadingUsesTrajectoryVelocityBeforePositionFeedback)
+{
+	_position_control.setAttitudeConstruction(static_cast<int>(ControlMath::AttitudeConstruction::Method::Oblique),
+			true, 0.f);
+	Vector3f(.0f, 5.f, 0.f).copyTo(_input_setpoint.position);
+	Vector3f().copyTo(_input_setpoint.velocity);
+	_input_setpoint.yaw = .25f;
+	_input_setpoint.yawspeed = .6f;
+
+	ASSERT_TRUE(runController());
+	EXPECT_GT(_output_setpoint.vy, .5f);
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), _input_setpoint.yaw, 1e-5f);
+	EXPECT_FLOAT_EQ(_attitude.yaw_sp_move_rate, _input_setpoint.yawspeed);
+
+	_input_setpoint.velocity[1] = .4f;
+	ASSERT_TRUE(runController());
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), M_PI_2_F, 1e-5f);
+	EXPECT_FLOAT_EQ(_attitude.yaw_sp_move_rate, _input_setpoint.yawspeed);
+}
+
+TEST_F(PositionControlBasicTest, PhfCanUseTrajectoryYawAsPhase)
+{
+	const int phf = static_cast<int>(ControlMath::AttitudeConstruction::Method::PrescribedPhase);
+	const float phase = -.45f;
+	PositionControlStates states{};
+	states.yaw = .7f;
+	_position_control.setState(states);
+	Vector3f().copyTo(_input_setpoint.position);
+	_input_setpoint.yaw = .25f;
+	_input_setpoint.yawspeed = .6f;
+
+	_position_control.setAttitudeConstruction(phf, false, phase);
+	ASSERT_TRUE(runController());
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), phase, 1e-6f);
+
+	_position_control.setAttitudeConstruction(phf, false, phase, true);
+	ASSERT_TRUE(runController());
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), _input_setpoint.yaw, 1e-6f);
+	EXPECT_FLOAT_EQ(_attitude.yaw_sp_move_rate, _input_setpoint.yawspeed);
+
+	_input_setpoint.yaw = -1.f;
+	ASSERT_TRUE(runController());
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), _input_setpoint.yaw, 1e-6f);
+
+	_input_setpoint.yaw = NAN;
+	ASSERT_TRUE(runController());
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), states.yaw, 1e-6f);
+}
+
+TEST_F(PositionControlBasicTest, IndependentManualPhfUsesPhaseRateAndHoldsMeasuredPhaseAfterRelease)
+{
+	using ManualInput = ControlMath::AttitudeConstruction::ManualInput;
+	const int phf = static_cast<int>(ControlMath::AttitudeConstruction::Method::PrescribedPhase);
+	_position_control.setAttitudeConstruction(phf, false, -.5f);
+	PositionControlStates states{};
+	states.yaw = -.5f;
+	_position_control.setState(states);
+	Vector3f().copyTo(_input_setpoint.position);
+	_input_setpoint.yaw = NAN;
+	_input_setpoint.yawspeed = .6f;
+	const Quatf turning(Eulerf(0.f, 0.f, .4f));
+
+	ASSERT_TRUE(runController(ManualInput::Yawing, true, turning));
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), .4f, 1e-6f);
+	EXPECT_FLOAT_EQ(_attitude.hopf_phase_rate, .6f);
+	EXPECT_FLOAT_EQ(_attitude.yaw_sp_move_rate, 0.f);
+
+	_input_setpoint.yawspeed = .2f;
+	ASSERT_TRUE(runController(ManualInput::Centered, true, turning));
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), .4f, 1e-6f);
+	EXPECT_FLOAT_EQ(_attitude.hopf_phase_rate, .2f);
+	EXPECT_FLOAT_EQ(_attitude.yaw_sp_move_rate, 0.f);
+
+	_input_setpoint.yaw = .8f;
+	_input_setpoint.yawspeed = 0.f;
+	const Quatf stopped(Eulerf(0.f, 0.f, .65f));
+	ASSERT_TRUE(runController(ManualInput::Centered, true, stopped));
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), .65f, 1e-6f);
+	EXPECT_FLOAT_EQ(_attitude.yaw_sp_move_rate, 0.f);
+	EXPECT_FLOAT_EQ(_attitude.hopf_phase_rate, 0.f);
+	ASSERT_TRUE(runController(ManualInput::Centered, true, turning));
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), .65f, 1e-6f);
+
+	_position_control.resetAttitudeConstruction(.2f);
+	ASSERT_TRUE(runController(ManualInput::Centered, true));
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), .85f, 1e-6f);
+}
+
+TEST_F(PositionControlBasicTest, ManualYawRateUsesEstimatedYawWithVelocityPlaneConstruction)
+{
+	using ManualInput = ControlMath::AttitudeConstruction::ManualInput;
+	const int vpmr = static_cast<int>(ControlMath::AttitudeConstruction::Method::VelocityPlaneMinimumRotation);
+	_position_control.setAttitudeConstruction(vpmr, false, 0.f);
+	PositionControlStates states{};
+	states.yaw = .5f;
+	_position_control.setState(states);
+	Vector3f(.6f, 0.f, 0.f).copyTo(_input_setpoint.velocity);
+	_input_setpoint.yaw = NAN;
+	_input_setpoint.yawspeed = .4f;
+
+	ASSERT_TRUE(runController(ManualInput::Yawing));
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), states.yaw, 1e-5f);
+	EXPECT_FLOAT_EQ(_attitude.yaw_sp_move_rate, _input_setpoint.yawspeed);
+
+	Vector3f().copyTo(_input_setpoint.velocity);
+	_input_setpoint.yaw = .75f;
+	_input_setpoint.yawspeed = 0.f;
+	ASSERT_TRUE(runController(ManualInput::Centered));
+	EXPECT_NEAR(Eulerf(Quatf(_attitude.q_d)).psi(), _input_setpoint.yaw, 1e-5f);
+}
 
 TEST_F(PositionControlBasicDirectionTest, PositionDirection)
 {

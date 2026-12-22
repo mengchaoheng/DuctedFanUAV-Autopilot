@@ -325,7 +325,8 @@ MulticopterAttitudeControl::Run()
 								  ? (vehicle_attitude_setpoint.timestamp - _last_attitude_setpoint) * 1e-6f
 								  : -1.f;
 					_attitude_control.setAttitudeSetpoint(Quatf(vehicle_attitude_setpoint.q_d),
-									      vehicle_attitude_setpoint.yaw_sp_move_rate, setpoint_dt);
+								      vehicle_attitude_setpoint.yaw_sp_move_rate, setpoint_dt,
+								      vehicle_attitude_setpoint.hopf_phase_rate);
 					_thrust_setpoint_body = Vector3f(vehicle_attitude_setpoint.thrust_body);
 					_last_attitude_setpoint = vehicle_attitude_setpoint.timestamp;
 				}

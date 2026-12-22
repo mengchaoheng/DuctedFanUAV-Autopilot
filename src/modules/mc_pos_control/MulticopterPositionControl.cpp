@@ -127,8 +127,13 @@ void MulticopterPositionControl::parameters_update(bool force)
 		parameter_update_s pupdate;
 		_parameter_update_sub.copy(&pupdate);
 
+		const bool was_heading_from_velocity = _param_mpc_head_src.get() == 1;
 		// update parameters from storage
 		ModuleParams::updateParams();
+
+		if (was_heading_from_velocity && _param_mpc_head_src.get() == 0) {
+			_time_velocity_heading_disabled = hrt_absolute_time();
+		}
 		const float mass = _param_mpc_mass.get();
 		const bool mass_valid = PX4_ISFINITE(mass) && mass > FLT_EPSILON;
 		const bool allocation_feedback_supported = indiAllocationFeedbackSupported(_param_ca_airframe.get());
@@ -483,8 +488,13 @@ void MulticopterPositionControl::Run()
 
 		if (_vehicle_control_mode_sub.updated()) {
 			const bool previous_position_control_enabled = _vehicle_control_mode.flag_multicopter_position_control_enabled;
+			const bool was_offboard = _vehicle_control_mode.flag_control_offboard_enabled;
 
 			if (_vehicle_control_mode_sub.copy(&_vehicle_control_mode)) {
+				if (!was_offboard && _vehicle_control_mode.flag_control_offboard_enabled) {
+					_time_offboard_enabled = _vehicle_control_mode.timestamp;
+				}
+
 				if (!previous_position_control_enabled && _vehicle_control_mode.flag_multicopter_position_control_enabled) {
 					_time_position_control_enabled = _vehicle_control_mode.timestamp;
 
@@ -492,6 +502,7 @@ void MulticopterPositionControl::Run()
 					// clear existing setpoint when controller is no longer active
 					_setpoint = PositionControl::empty_trajectory_setpoint;
 					_control.setInputSetpoint(_setpoint);
+					_control.resetAttitudeConstruction();
 				}
 			}
 		}
@@ -599,6 +610,7 @@ void MulticopterPositionControl::Run()
 		}
 
 		_trajectory_setpoint_sub.update(&_setpoint);
+		_hopf_phase_setpoint_sub.update(&_hopf_phase_setpoint);
 
 		adjustSetpointForEKFResets(vehicle_local_position, _setpoint);
 
@@ -859,7 +871,41 @@ void MulticopterPositionControl::Run()
 
 			// Publish attitude setpoint output
 			vehicle_attitude_setpoint_s attitude_setpoint{};
-			_control.getAttitudeSetpoint(attitude_setpoint);
+			const bool auto_takeoff = _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_TAKEOFF
+						  || _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_VTOL_TAKEOFF;
+			using ManualInput = ControlMath::AttitudeConstruction::ManualInput;
+			ManualInput manual_input = ManualInput::Unavailable;
+
+			if (_vehicle_control_mode.flag_control_manual_enabled && _sticks.checkAndUpdateStickInputs()) {
+				if (fabsf(_sticks.getYawExpo()) > FLT_EPSILON) {
+					manual_input = ManualInput::Yawing;
+
+				} else if (fabsf(_sticks.getPitchExpo()) > FLT_EPSILON || fabsf(_sticks.getRollExpo()) > FLT_EPSILON) {
+					manual_input = ManualInput::Translating;
+
+				} else {
+					manual_input = ManualInput::Centered;
+				}
+			}
+
+			// Let the manual flight task reset its yaw lock before switching to its yaw setpoint.
+			const bool awaiting_manual_yaw = _time_velocity_heading_disabled != 0
+							 && _vehicle_control_mode.flag_control_manual_enabled
+							 && _setpoint.timestamp <= _time_velocity_heading_disabled;
+			const bool manual_position = _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_POSCTL
+						     || _vehicle_status.nav_state == vehicle_status_s::NAVIGATION_STATE_POSITION_SLOW;
+			const float explicit_phase = _vehicle_control_mode.flag_control_offboard_enabled
+						     && _hopf_phase_setpoint.timestamp >= _time_offboard_enabled
+						     && _hopf_phase_setpoint.timestamp != 0
+						     && _hopf_phase_setpoint.timestamp <= now
+						     ? _hopf_phase_setpoint.phase_rad : NAN;
+			_control.setAttitudeConstruction(_param_mpc_att_constr.get(),
+							 _param_mpc_head_src.get() == 1 || awaiting_manual_yaw,
+							 math::radians(_param_mpc_hopf_phi.get()), _param_mpc_hopf_yaw.get(),
+							 _param_mpc_vp_vmin.get());
+			_control.getAttitudeSetpoint(attitude_setpoint, attitude,
+					     flying && !auto_takeoff && !_vehicle_land_detected.ground_contact,
+					     manual_input, manual_position, explicit_phase);
 			attitude_setpoint.timestamp = hrt_absolute_time();
 			_vehicle_attitude_setpoint_pub.publish(attitude_setpoint);
 
@@ -1104,6 +1150,10 @@ void MulticopterPositionControl::adjustSetpointForEKFResets(const vehicle_local_
 		_vel_z_filtered += vehicle_local_position.delta_vz;
 		_vel_z_lp_filter.reset(_vel_z_filtered);
 		_vel_z_notch_filter.reset();
+	}
+
+	if (vehicle_local_position.heading_reset_counter != _heading_reset_counter) {
+		_control.resetAttitudeConstruction(vehicle_local_position.delta_heading);
 	}
 
 	// save latest reset counters
