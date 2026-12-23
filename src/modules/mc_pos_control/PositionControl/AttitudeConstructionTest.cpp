@@ -193,28 +193,30 @@ TEST(AttitudeConstructionTest, ManualPhfTracksTiltAlignedAttitudeDuringRateContr
 {
 	using ManualInput = AttitudeConstruction::ManualInput;
 	const int phf = static_cast<int>(AttitudeConstruction::Method::PrescribedPhase);
-	const Vector3f thrust{.15f, -.2f, -.5f};
 	const Quatf current(Eulerf(.21f, -.28f, 3.1f));
-	vehicle_attitude_setpoint_s setpoint{};
-	AttitudeConstruction construction;
-	construction.configure(phf, false, .5f);
-	const Quatf expected = Quatf(current.dcm_z(), -thrust.normalized()) * current;
-
-	for (int i = 0; i < 80; ++i) {
-		construction.update(thrust, 0.f, {}, current, setpoint, true, ManualInput::Yawing, 5.f, true);
-		EXPECT_NEAR(fabsf(expected.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
-		EXPECT_FLOAT_EQ(setpoint.hopf_phase_rate, 5.f);
-		EXPECT_FLOAT_EQ(setpoint.yaw_sp_move_rate, 0.f);
-	}
-
 	const Quatf advanced = current * Quatf(Eulerf(0.f, 0.f, .2f));
-	construction.update(thrust, 0.f, {}, advanced, setpoint, true, ManualInput::Centered, 0.f, true);
-	const Quatf stopped = Quatf(advanced.dcm_z(), -thrust.normalized()) * advanced;
-	EXPECT_NEAR(fabsf(stopped.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
-	EXPECT_FLOAT_EQ(setpoint.yaw_sp_move_rate, 0.f);
-	EXPECT_FLOAT_EQ(setpoint.hopf_phase_rate, 0.f);
-	construction.update(thrust, 0.f, {}, current, setpoint, true, ManualInput::Centered, 0.f, true);
-	EXPECT_NEAR(fabsf(stopped.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+	vehicle_attitude_setpoint_s setpoint{};
+
+	for (const Vector3f &thrust : {Vector3f{.15f, -.2f, -.5f}, Vector3f{0.f, 0.f, .5f}}) {
+		AttitudeConstruction construction;
+		construction.configure(phf, false, .5f);
+		const Quatf expected = Quatf(current.dcm_z(), -thrust.normalized()) * current;
+
+		for (int i = 0; i < 80; ++i) {
+			construction.update(thrust, 0.f, {}, current, setpoint, true, ManualInput::Yawing, 5.f, true);
+			EXPECT_NEAR(fabsf(expected.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+			EXPECT_FLOAT_EQ(setpoint.hopf_phase_rate, 5.f);
+			EXPECT_FLOAT_EQ(setpoint.yaw_sp_move_rate, 0.f);
+		}
+
+		construction.update(thrust, 0.f, {}, advanced, setpoint, true, ManualInput::Centered, 0.f, true);
+		const Quatf stopped = Quatf(advanced.dcm_z(), -thrust.normalized()) * advanced;
+		EXPECT_NEAR(fabsf(stopped.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+		EXPECT_FLOAT_EQ(setpoint.yaw_sp_move_rate, 0.f);
+		EXPECT_FLOAT_EQ(setpoint.hopf_phase_rate, 0.f);
+		construction.update(thrust, 0.f, {}, current, setpoint, true, ManualInput::Centered, 0.f, true);
+		EXPECT_NEAR(fabsf(stopped.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+	}
 }
 
 TEST(AttitudeConstructionTest, IndependentPhfUsesExplicitPhaseWithoutConsumingItAsYaw)
@@ -256,7 +258,7 @@ TEST(AttitudeConstructionTest, PhfVelocityPhaseOverridesYawAndHoldsLastAngle)
 	EXPECT_NEAR(Eulerf(Quatf(setpoint.q_d)).psi(), M_PI_2_F, 1e-6f);
 }
 
-TEST(AttitudeConstructionTest, VelocityPlaneMethodsHoldCommandedYawAndUpdateTiltOnInvalidProjection)
+TEST(AttitudeConstructionTest, VelocityPlaneMethodsTransportCommandedNoseOnInvalidProjection)
 {
 	using Method = AttitudeConstruction::Method;
 	const Vector3f thrust{0.f, 0.f, -.5f};
@@ -284,27 +286,46 @@ TEST(AttitudeConstructionTest, VelocityPlaneMethodsHoldCommandedYawAndUpdateTilt
 		EXPECT_NEAR(Eulerf(nominal).psi(), expected_yaw, 1e-5f);
 		construction.configure(static_cast<int>(method), true, 0.f);
 
-		for (const Vector3f &invalid : {Vector3f{}, tilted_thrust * 16.f, Vector3f{NAN, NAN, NAN},
+		Quatf previous = nominal;
+		const auto check_held_nose = [&](const Vector3f &commanded_thrust) {
+			const Quatf command(setpoint.q_d);
+			const Vector3f z = -commanded_thrust.normalized();
+			const Quatf tilt(previous.dcm_z(), z);
+			const Vector3f commanded_nose = Dcmf(command).col(0);
+			EXPECT_NEAR((commanded_nose - tilt.rotateVector(Dcmf(previous).col(0))).norm(), 0.f, 1e-6f);
+			EXPECT_NEAR((command.dcm_z() - z).norm(), 0.f, 1e-6f);
+			previous = command;
+		};
+
+		for (const Vector3f &invalid : {Vector3f{}, Vector3f{NAN, NAN, NAN},
 					       tilted_thrust * 8.f + Vector3f{.01f, 0.f, 0.f}}) {
 			construction.update(tilted_thrust, -.3f, invalid, east, setpoint);
-			const Quatf fallback(setpoint.q_d);
-			EXPECT_NEAR(Eulerf(fallback).psi(), expected_yaw, 1e-5f);
-			EXPECT_NEAR((fallback.dcm_z() + tilted_thrust.normalized()).norm(), 0.f, 1e-6f);
+			check_held_nose(tilted_thrust);
 			EXPECT_FLOAT_EQ(setpoint.thrust_body[2], -tilted_thrust.norm());
 		}
 
 		const Vector3f horizontal_thrust{0.f, -.5f, 0.f};
 		construction.update(horizontal_thrust, heading, {}, east, setpoint);
-		EXPECT_NEAR((Quatf(setpoint.q_d).dcm_z() + horizontal_thrust.normalized()).norm(), 0.f, 1e-6f);
+		check_held_nose(horizontal_thrust);
 		construction.update(thrust, heading, {}, east, setpoint);
-		EXPECT_NEAR(Eulerf(Quatf(setpoint.q_d)).psi(), expected_yaw, 1e-5f);
+		check_held_nose(thrust);
 
 		construction.update(tilted_thrust, heading, {1.f, 0.f, 0.f}, Quatf{}, setpoint);
 		const Quatf recovered(setpoint.q_d);
-		EXPECT_NEAR((recovered.dcm_z() + tilted_thrust.normalized()).norm(), 0.f, 1e-6f);
+		const Vector3f recovered_axis = -tilted_thrust.normalized();
+		const Vector3f expected_nose = (Vector3f{1.f, 0.f, 0.f} - recovered_axis * recovered_axis(0)).normalized();
+		EXPECT_NEAR((expected_nose - Dcmf(recovered).col(0)).norm(), 0.f, 1e-6f);
+		previous = recovered;
 		construction.update(thrust, heading, {}, east, setpoint);
-		EXPECT_NEAR(Eulerf(Quatf(setpoint.q_d)).psi(), Eulerf(recovered).psi(), 1e-5f);
-		EXPECT_NEAR((Quatf(setpoint.q_d).dcm_z() + thrust.normalized()).norm(), 0.f, 1e-6f);
+		check_held_nose(thrust);
+
+		// A vertical commanded nose has no horizontal azimuth, but remains a valid direction.
+		construction.update(horizontal_thrust, heading, {0.f, 0.f, 1.f}, Quatf{}, setpoint);
+		previous = Quatf(setpoint.q_d);
+		const Vector3f vertical_nose = Dcmf(previous).col(0);
+		EXPECT_NEAR(vertical_nose.xy().norm(), 0.f, 1e-6f);
+		construction.update(thrust, heading, {}, east, setpoint);
+		check_held_nose(thrust);
 
 		construction.reset();
 		construction.update(thrust, heading, {}, east, setpoint);
@@ -340,6 +361,48 @@ TEST(AttitudeConstructionTest, VelocityPlaneMinimumSpeedAppliesToProjectedRefere
 	construction.configure(method, true, 0.f, false, .5f);
 	construction.update(thrust, heading, {.4f, 0.f, -1.f}, east, setpoint);
 	EXPECT_NEAR(Eulerf(Quatf(setpoint.q_d)).psi(), M_PI_2_F, 1e-5f);
+}
+
+TEST(AttitudeConstructionTest, VelocityPlaneConstructionSeparatesCollinearityFromMissingDirection)
+{
+	using Method = AttitudeConstruction::Method;
+	const Vector3f down{0.f, 0.f, 1.f};
+	const Vector3f tilted = Vector3f{.3f, -.4f, 1.f}.normalized();
+	const Quatf current(Eulerf(.1f, -.2f, .7f));
+	const float heading = -.3f;
+	vehicle_attitude_setpoint_s setpoint{};
+
+	for (Method method : {Method::YawCompensation, Method::VelocityPlaneMinimumRotation}) {
+		SCOPED_TRACE(static_cast<int>(method));
+		for (bool velocity_heading : {false, true}) {
+			SCOPED_TRACE(velocity_heading);
+			AttitudeConstruction construction;
+			construction.configure(static_cast<int>(method), velocity_heading, 0.f);
+			const Quatf reduced = Quatf(current.dcm_z(), tilted) * current;
+			construction.update(-.5f * tilted, heading, 2.f * tilted, current, setpoint);
+			EXPECT_NEAR(fabsf(reduced.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+
+			// Collinearity alone does not establish a velocity history.
+			construction.update(-.5f * down, heading, {}, current, setpoint);
+			EXPECT_NEAR(Eulerf(Quatf(setpoint.q_d)).psi(), heading, 1e-6f);
+
+			construction.update(-.5f * down, heading, {1.f, 0.f, 0.f}, current, setpoint);
+			const Quatf previous(setpoint.q_d);
+			construction.update(-.5f * down, heading, {0.f, .01f, 1.f}, current, setpoint);
+			EXPECT_NEAR(fabsf(previous.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+
+			construction.update(-.5f * tilted, heading, -.02f * tilted, current, setpoint);
+			EXPECT_NEAR(fabsf(reduced.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+			construction.update(-.5f * down, heading, {}, current, setpoint);
+			const Quatf transported = Quatf(tilted, down) * reduced;
+			EXPECT_NEAR(fabsf(transported.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+
+			const Vector3f current_z = current.dcm_z();
+			construction.update(.5f * current_z, heading, current_z, current, setpoint);
+			const Quatf flipped = current * Quatf(0.f, 1.f, 0.f, 0.f);
+			EXPECT_NEAR(fabsf(flipped.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+		}
+	}
 }
 
 TEST(AttitudeConstructionTest, PilotYawOverridesVelocityDirectionUntilTranslationAfterYawDecays)
@@ -398,6 +461,15 @@ TEST(AttitudeConstructionTest, MinimumRotationMethodsChoosePositiveBranchAtTie)
 		EXPECT_NEAR(Dcmf(Quatf(setpoint.q_d))(0, 0), 1.f, 1e-5f);
 		construction.update(thrust, 0.f, velocity, nearer_negative, setpoint);
 		EXPECT_NEAR(Dcmf(Quatf(setpoint.q_d))(0, 0), -1.f, 1e-5f);
+
+		const Vector3f body_z = -nearer_negative.dcm_z();
+		const Vector3f positive_nose = method == Method::HeadingPlaneMinimumRotation
+					       ? Vector3f{0.f, 1.f, 0.f}.cross(body_z) : velocity;
+		construction.update(-.5f * body_z, 0.f, velocity, nearer_negative, setpoint);
+		const Quatf command(setpoint.q_d);
+		EXPECT_NEAR((command.dcm_z() - body_z).norm(), 0.f, 1e-6f);
+		EXPECT_NEAR((positive_nose - Dcmf(command).col(0)).norm(), 0.f, 1e-6f);
+		EXPECT_NEAR(nearer_negative.dot(command), 0.f, 1e-6f);
 	}
 }
 
@@ -429,20 +501,58 @@ TEST(AttitudeConstructionTest, AttitudeConstructionHandlesSingularDirections)
 {
 	using Method = AttitudeConstruction::Method;
 	const Vector3f down{0.f, 0.f, 1.f};
+	const Vector3f north{1.f, 0.f, 0.f};
 	const Vector3f east{0.f, 1.f, 0.f};
+	const Quatf current(Eulerf(.2f, -.3f, .8f));
+	vehicle_attitude_setpoint_s setpoint{};
+
+	for (Method method : {Method::Oblique, Method::Orthogonal, Method::SideAxis, Method::HeadingPlaneMinimumRotation}) {
+		SCOPED_TRACE(static_cast<int>(method));
+		for (bool velocity_heading : {false, true}) {
+			SCOPED_TRACE(velocity_heading);
+			AttitudeConstruction construction;
+			construction.configure(static_cast<int>(method), velocity_heading, 0.f);
+			construction.update(-.5f * down, 0.f, north, Quatf{}, setpoint);
+			const Vector3f body_z = method == Method::Orthogonal ? north : east;
+			const float heading = velocity_heading ? .5f : 0.f;
+			construction.update(-.5f * body_z, heading, {}, current, setpoint);
+			const Quatf expected = Quatf(current.dcm_z(), body_z) * current;
+			EXPECT_NEAR(fabsf(expected.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+
+			const Quatf horizontal(method == Method::Orthogonal ? Eulerf(0.f, -M_PI_2_F, 0.f)
+					       : Eulerf(M_PI_2_F, 0.f, 0.f));
+			const Quatf from = horizontal * Quatf(Eulerf(0.f, 0.f, .4f));
+			construction.update(.5f * from.dcm_z(), heading, {}, from, setpoint);
+			const Quatf flipped = from * Quatf(0.f, 1.f, 0.f, 0.f);
+			EXPECT_NEAR(fabsf(flipped.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+		}
+	}
+}
+
+TEST(AttitudeConstructionTest, PhfUsesPrescribedPhaseAtTheSectionAntipode)
+{
+	const int phf = static_cast<int>(AttitudeConstruction::Method::PrescribedPhase);
+	const Vector3f thrust{0.f, 0.f, .5f};
+	const float preset = .4f;
+	const float heading = -.7f;
 	AttitudeConstruction construction;
 	vehicle_attitude_setpoint_s setpoint{};
 
-	// With body z along East, the HPMR heading and thrust-normal planes coincide.
-	construction.configure(static_cast<int>(Method::HeadingPlaneMinimumRotation), false, 0.f);
-	construction.update(-.5f * east, 0.f, {}, Quatf{}, setpoint);
-	const Quatf reduced(setpoint.q_d);
-	EXPECT_NEAR((Vector3f(Dcmf(reduced).col(0)) - Vector3f(1.f, 0.f, 0.f)).norm(), 0.f, 1e-5f);
-	EXPECT_NEAR((reduced.dcm_z() - east).norm(), 0.f, 1e-5f);
+	for (bool follow_yaw : {false, true}) {
+		construction.configure(phf, false, preset, follow_yaw);
+		construction.update(thrust, heading, {}, Quatf{}, setpoint);
+		const Quatf expected = Quatf(0.f, 1.f, 0.f, 0.f) * Quatf(Eulerf(0.f, 0.f, follow_yaw ? heading : preset));
+		EXPECT_NEAR(fabsf(expected.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+	}
 
-	construction.configure(static_cast<int>(Method::PrescribedPhase), false, .4f);
-	construction.update(.5f * down, 0.f, {}, Quatf{}, setpoint);
-	const Quatf inverted(setpoint.q_d);
-	EXPECT_NEAR(inverted.norm(), 1.f, 1e-6f);
-	EXPECT_NEAR((inverted.dcm_z() + down).norm(), 0.f, 1e-5f);
+	construction.configure(phf, true, preset);
+	construction.update(-thrust, heading, {0.f, 1.f, 0.f}, Quatf{}, setpoint);
+	construction.update(thrust, heading, {}, Quatf{}, setpoint);
+	const Quatf inverted = Quatf(0.f, 1.f, 0.f, 0.f) * Quatf(Eulerf(0.f, 0.f, M_PI_2_F));
+	EXPECT_NEAR(fabsf(inverted.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
+
+	construction.configure(phf, false, preset);
+	construction.update(thrust, heading, {}, Quatf{}, setpoint, true,
+			    AttitudeConstruction::ManualInput::Centered, 0.f, true);
+	EXPECT_NEAR(fabsf(inverted.dot(Quatf(setpoint.q_d))), 1.f, 1e-6f);
 }

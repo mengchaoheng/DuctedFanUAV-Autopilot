@@ -45,6 +45,7 @@ namespace ControlMath
 namespace
 {
 constexpr float kMinDirectionNorm = 1e-6f;
+constexpr float kMinVelocityNorm = 1e-8f;
 const Vector3f kWorldDown{0.f, 0.f, 1.f};
 
 Vector3f projectOntoPlane(const Vector3f &direction, const Vector3f &normal)
@@ -76,6 +77,11 @@ bool phfSectionDefined(const Vector3f &body_z)
 
 float phfPhase(const Vector3f &body_z, const Vector3f &nose)
 {
+	if (!phfSectionDefined(body_z)) {
+		// Invert the Rx(pi) section used at the opposite pole.
+		return atan2f(-nose(1), nose(0));
+	}
+
 	const Vector3f section_nose = minimumTiltNose(body_z, kWorldDown, nose);
 	return atan2f(section_nose(1), section_nose(0));
 }
@@ -97,6 +103,7 @@ void AttitudeConstruction::configure(int method, bool heading_from_velocity, flo
 				&& method <= static_cast<int>(Method::VelocityPlaneMinimumRotation)
 				? static_cast<Method>(method) : Method::Oblique;
 	const float prescribed_phase = PX4_ISFINITE(phase) ? phase : 0.f;
+	// YCM and VPMR keep using the 3D velocity in either heading-source mode.
 	heading_from_velocity = heading_from_velocity && selected != Method::YawCompensation
 				&& selected != Method::VelocityPlaneMinimumRotation;
 	const bool follow_yaw = selected == Method::PrescribedPhase && !heading_from_velocity && phf_follow_yaw;
@@ -122,8 +129,8 @@ void AttitudeConstruction::reset(float delta_heading)
 {
 	_pilot_yaw_override = false;
 	_last_velocity_heading = NAN;
-	_last_velocity_plane_yaw = NAN;
-	_previous_nose.zero();
+	_last_velocity_plane_z.zero();
+	_last_velocity_plane_nose.zero();
 	_last_phf_phase = NAN;
 	_manual_phase_yawing = false;
 	_manual_phase = PX4_ISFINITE(delta_heading) && PX4_ISFINITE(_manual_phase)
@@ -133,7 +140,7 @@ void AttitudeConstruction::reset(float delta_heading)
 void AttitudeConstruction::rememberPhfPhase(const Vector3f &body_z, const Vector3f &nose)
 {
 	if (_method == Method::PrescribedPhase && _heading_from_velocity) {
-		_last_phf_phase = phfSectionDefined(body_z) ? phfPhase(body_z, nose) : NAN;
+		_last_phf_phase = phfPhase(body_z, nose);
 	}
 }
 
@@ -149,21 +156,28 @@ void AttitudeConstruction::update(const Vector3f &thrust, float heading, const V
 	setpoint.yaw_sp_move_rate = independent_phase ? 0.f : yaw_rate;
 	setpoint.hopf_phase_rate = 0.f;
 
+	const float thrust_squared = thrust.norm_squared();
+
 	if (_method == Method::Oblique && !_heading_from_velocity) {
-		thrustToAttitude(thrust, heading, setpoint);
-		return;
+		const bool horizontal_thrust = PX4_ISFINITE(thrust_squared) && thrust_squared >= FLT_EPSILON
+					       && thrust(2) * thrust(2) <= kMinDirectionNorm * kMinDirectionNorm * thrust_squared;
+
+		if (!horizontal_thrust) {
+			thrustToAttitude(thrust, heading, setpoint);
+			return;
+		}
 	}
 
 	const float attitude_squared = current_attitude.norm_squared();
 	const Quatf current = PX4_ISFINITE(attitude_squared) && attitude_squared >= FLT_EPSILON
 			      ? Quatf(current_attitude.normalized()) : Quatf{};
 	const Dcmf rotation(current);
-	const float thrust_magnitude = thrust.norm();
+	const float thrust_magnitude = sqrtf(thrust_squared);
 
 	if (!velocity_heading_enabled) {
 		_pilot_yaw_override = false;
 		_last_velocity_heading = NAN;
-		_last_velocity_plane_yaw = NAN;
+		_last_velocity_plane_z.zero();
 		_last_phf_phase = NAN;
 	}
 
@@ -185,18 +199,23 @@ void AttitudeConstruction::update(const Vector3f &thrust, float heading, const V
 	const bool velocity_plane = _method == Method::YawCompensation || _method == Method::VelocityPlaneMinimumRotation;
 	Vector3f projection;
 	bool projection_valid = false;
+	bool velocity_collinear = false;
 	bool horizontal_heading_valid = false;
 
 	if (velocity_plane && velocity_heading_enabled) {
 		const float speed = velocity_reference.norm();
-		const Vector3f cross_velocity = body_z.cross(velocity_reference);
-		// During a nearly vertical climb, small lateral corrections can dominate
-		// the projected direction even when the full reference speed is large.
-		projection_valid = PX4_ISFINITE(speed)
-				   && cross_velocity.norm() >= math::max(_velocity_direction_min_speed, 1e-8f, 4.f * FLT_EPSILON * speed);
 
-		if (projection_valid) {
-			projection = cross_velocity.cross(body_z);
+		if (PX4_ISFINITE(speed) && speed >= kMinVelocityNorm) {
+			const Vector3f cross_velocity = body_z.cross(velocity_reference);
+			const float projected_speed = cross_velocity.norm();
+			// Collinearity of a defined direction is a construction degeneracy.
+			velocity_collinear = projected_speed < 4.f * FLT_EPSILON * speed;
+			projection_valid = !velocity_collinear
+					   && projected_speed >= math::max(_velocity_direction_min_speed, kMinVelocityNorm);
+
+			if (projection_valid) {
+				projection = cross_velocity.cross(body_z);
+			}
 		}
 	}
 
@@ -216,7 +235,7 @@ void AttitudeConstruction::update(const Vector3f &thrust, float heading, const V
 		   && (velocity_plane || _heading_from_velocity)) {
 		_pilot_yaw_override = true;
 		_last_velocity_heading = NAN;
-		_last_velocity_plane_yaw = NAN;
+		_last_velocity_plane_z.zero();
 	}
 
 	if (_pilot_yaw_override) {
@@ -226,13 +245,14 @@ void AttitudeConstruction::update(const Vector3f &thrust, float heading, const V
 
 		} else {
 			thrustToAttitude(thrust, heading, setpoint);
-			_previous_nose = Dcmf(Quatf(setpoint.q_d)).col(0);
-			rememberPhfPhase(body_z, _previous_nose);
+			rememberPhfPhase(body_z, Dcmf(Quatf(setpoint.q_d)).col(0));
 			return;
 		}
 	}
 
-	const bool velocity_plane_fallback = velocity_plane && !projection_valid;
+	const bool velocity_plane_fallback = velocity_plane && !projection_valid && !velocity_collinear;
+	const bool have_velocity_plane_history = _last_velocity_plane_z.norm_squared() > 0.f;
+	const bool hold_velocity_plane_nose = velocity_plane_fallback && have_velocity_plane_history;
 	float phase_or_heading = (_method == Method::PrescribedPhase && !_phf_follow_yaw) ? _phase : heading;
 
 	if (use_manual_phase) {
@@ -249,11 +269,7 @@ void AttitudeConstruction::update(const Vector3f &thrust, float heading, const V
 		if (turning || _manual_phase_yawing) {
 			// During a turn and on the first stopped sample, follow measured attitude with only commanded tilt.
 			const Vector3f aligned_nose = minimumTiltNose(current.dcm_z(), body_z, rotation.col(0));
-			_previous_nose = aligned_nose;
-
-			if (phfSectionDefined(body_z)) {
-				_manual_phase = phfPhase(body_z, aligned_nose);
-			}
+			_manual_phase = phfPhase(body_z, aligned_nose);
 		}
 
 		_manual_phase_yawing = turning;
@@ -261,10 +277,6 @@ void AttitudeConstruction::update(const Vector3f &thrust, float heading, const V
 
 	} else if (independent_phase && PX4_ISFINITE(explicit_phase)) {
 		phase_or_heading = wrap_pi(explicit_phase);
-	}
-
-	if (velocity_plane_fallback && PX4_ISFINITE(_last_velocity_plane_yaw)) {
-		phase_or_heading = _last_velocity_plane_yaw;
 	}
 
 	if (_heading_from_velocity && velocity_heading_enabled) {
@@ -283,8 +295,8 @@ void AttitudeConstruction::update(const Vector3f &thrust, float heading, const V
 	const Vector3f heading_y = kWorldDown.cross(heading_x);
 	Vector3f nose;
 
-	// With no velocity plane, preserve yaw using the current thrust axis.
-	switch (velocity_plane_fallback ? Method::Oblique : _method) {
+	// Initialize the velocity fallback with PX4 yaw until a valid projection has been used.
+	switch (velocity_plane_fallback && !hold_velocity_plane_nose ? Method::Oblique : _method) {
 	case Method::Orthogonal:
 		nose = projectOntoPlane(heading_x, body_z);
 		break;
@@ -311,29 +323,35 @@ void AttitudeConstruction::update(const Vector3f &thrust, float heading, const V
 	case Method::PrescribedPhase:
 		if (phfSectionDefined(body_z)) {
 			nose = minimumTiltNose(kWorldDown, body_z, heading_x);
+
+		} else {
+			// First column of Rx(pi) Rz(phase).
+			nose = Vector3f{heading_x(0), -heading_x(1), 0.f};
 		}
 
 		break;
 
 	case Method::YawCompensation:
-		nose = projection.normalized();
-		break;
-
 	case Method::VelocityPlaneMinimumRotation:
-		nose = nearestNose(projection.normalized(), body_z, rotation);
+		if (hold_velocity_plane_nose) {
+			nose = minimumTiltNose(_last_velocity_plane_z, body_z, _last_velocity_plane_nose);
+
+		} else if (projection_valid) {
+			nose = projection.normalized();
+
+			if (_method == Method::VelocityPlaneMinimumRotation) {
+				nose = nearestNose(nose, body_z, rotation);
+			}
+		}
+
 		break;
 	}
 
 	Vector3f body_y = body_z.cross(nose);
 
 	if (body_y.norm_squared() < kMinDirectionNorm * kMinDirectionNorm) {
-		if (!velocity_plane && _method != Method::HeadingPlaneMinimumRotation) {
-			body_y = body_z.cross(_previous_nose.norm_squared() > 0.f ? _previous_nose : rotation.col(0));
-		}
-
-		if (body_y.norm_squared() < kMinDirectionNorm * kMinDirectionNorm) {
-			body_y = body_z.cross(minimumTiltNose(current.dcm_z(), body_z, rotation.col(0)));
-		}
+		// Complete the commanded third axis with the closest attitude to the estimate.
+		body_y = body_z.cross(minimumTiltNose(current.dcm_z(), body_z, rotation.col(0)));
 	}
 
 	body_y.normalize();
@@ -345,14 +363,14 @@ void AttitudeConstruction::update(const Vector3f &thrust, float heading, const V
 	command.setCol(2, body_z);
 	const Quatf attitude(command);
 	attitude.copyTo(setpoint.q_d);
-	_previous_nose = body_x;
 
 	if (velocity_heading_enabled) {
 		rememberPhfPhase(body_z, body_x);
 	}
 
-	if (projection_valid && body_x.xy().norm_squared() >= kMinDirectionNorm * kMinDirectionNorm) {
-		_last_velocity_plane_yaw = atan2f(body_x(1), body_x(0));
+	if (projection_valid || (velocity_plane && have_velocity_plane_history)) {
+		_last_velocity_plane_z = body_z;
+		_last_velocity_plane_nose = body_x;
 	}
 }
 }

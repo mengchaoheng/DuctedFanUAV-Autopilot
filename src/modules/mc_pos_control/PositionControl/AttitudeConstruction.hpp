@@ -79,7 +79,7 @@ private:
 	float _last_phf_phase{NAN};
 	float _velocity_direction_min_speed{DEFAULT_VELOCITY_DIRECTION_MIN_SPEED};
 	float _last_velocity_heading{NAN};
-	float _last_velocity_plane_yaw{NAN};
-	matrix::Vector3f _previous_nose{};
+	matrix::Vector3f _last_velocity_plane_z{};
+	matrix::Vector3f _last_velocity_plane_nose{};
 };
 }

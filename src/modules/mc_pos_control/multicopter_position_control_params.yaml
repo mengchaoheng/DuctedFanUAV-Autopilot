@@ -10,11 +10,12 @@ parameters:
           after setting the thrust axis. This selection is independent of MC_ATT_ERR_MODE.
 
           YCM and VPMR use the component of reference velocity perpendicular to
-          the commanded thrust axis. If it is below MPC_VP_VMIN or invalid, they
-          reconstruct attitude from the current thrust direction and the last
-          valid commanded yaw. During takeoff and before the first valid
-          projection with defined yaw, they use the position controller's yaw
-          setpoint.
+          the commanded thrust axis. If a defined velocity direction is parallel
+          to that axis, they align the estimated attitude with the commanded axis
+          by the shortest tilt. If velocity is unavailable or a nonzero projection
+          is below MPC_VP_VMIN, they carry the previous commanded nose to the
+          current thrust plane by the shortest tilt. Without a prior valid
+          projection or during takeoff, the velocity fallback uses the yaw setpoint.
 
           In manual position control, yaw stick input takes priority over a
           velocity-derived heading or phase. After PX4 locks yaw on stick
@@ -50,10 +51,9 @@ parameters:
           for PHF) if no valid angle is available yet.
 
           For YCM and VPMR (MPC_ATT_CONSTR=5 or 6), regardless of MPC_HEAD_SRC,
-          check the magnitude of the reference velocity projected onto the
-          plane perpendicular to the commanded thrust axis. Below the threshold,
-          hold the last valid commanded yaw and use the current thrust direction.
-          Before a valid projection with defined yaw is available, use the yaw setpoint.
+          apply the threshold to nonzero projections of the reference velocity
+          onto the plane perpendicular to the commanded thrust axis. The
+          collinear case follows the construction fallback in MPC_ATT_CONSTR.
 
           This threshold is evaluated only after the takeoff ramp, outside
           automatic takeoff, and without ground contact. A value of 0 retains
@@ -80,12 +80,15 @@ parameters:
           velocity angle is ignored. HPMR uses the selected heading to define
           its heading plane and select the attitude closest to the estimate.
           YCM and VPMR always use the three-dimensional reference velocity.
+          In either heading-source mode, OP, SP and HPMR use the shortest tilt
+          from the estimated attitude if their reference axis projects to zero.
+          OBP uses that same rule if the commanded thrust axis is horizontal.
 
           In manual Position control, switching from 1 to 0 relocks yaw at the
           current heading when the yaw stick is centered. Active yaw stick
           input continues to control yaw until release. When switching PHF
           back to independent phase in flight, the manual phase starts from the
-          last commanded attitude whenever its north-pole phase is defined.
+          phase of the last commanded attitude.
       type: enum
       default: 0
       min: 0
@@ -127,7 +130,8 @@ parameters:
           With MPC_HEAD_SRC=1, this is the initial phase until a valid horizontal
           reference velocity angle is available. During a subsequent stop, PHF
           retains the last valid velocity angle.
-          At the opposite pole, project the previous commanded nose onto the new thrust-normal plane.
+          At the opposite pole, PHF applies the selected phase after a half-turn
+          about the world x-axis in either heading-source mode.
       type: float
       default: 0.0
       min: -180
